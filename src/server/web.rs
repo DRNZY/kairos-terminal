@@ -684,6 +684,14 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
             const pnlColor = pos.unrealized_pnl >= 0 ? 'text-emerald-400' : 'text-red-400';
             const pnlSignStr = pos.unrealized_pnl >= 0 ? '+' : '';
 
+            const ratchetBadge = pos.breakeven_locked
+              ? `<span class="px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 text-[9px] font-bold">RATCHET LOCKED</span>`
+              : `<span class="text-zinc-500 text-[10px]">OFI: ${(pos.trigger_ofi || 0).toFixed(2)}</span>`;
+
+            const trailingStopText = pos.trailing_stop_price
+              ? `<span class="text-emerald-400 font-semibold">Stop: $${formatPrice(pos.symbol || activeSymbol, pos.trailing_stop_price)}</span>`
+              : `<span>Mark: $${formatPrice(pos.symbol || activeSymbol, pos.current_price)}</span>`;
+
             posHtml += `
               <div class="bg-zinc-950/80 rounded-xl border border-zinc-800/80 p-2.5 text-xs num-mono space-y-1">
                 <div class="flex justify-between items-center font-bold">
@@ -696,10 +704,10 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
                   </div>
                   <span class="${pnlColor}">${pnlSignStr}$${pos.unrealized_pnl.toFixed(2)} (${pnlSignStr}${retPct}%)</span>
                 </div>
-                <div class="flex justify-between text-zinc-500 text-[10px] pt-0.5 border-t border-zinc-900">
+                <div class="flex justify-between items-center text-zinc-500 text-[10px] pt-0.5 border-t border-zinc-900">
                   <span>Entry: $${formatPrice(pos.symbol || activeSymbol, pos.entry_price)}</span>
-                  <span>Mark: $${formatPrice(pos.symbol || activeSymbol, pos.current_price)}</span>
-                  <span>Trigger OFI: ${(pos.trigger_ofi || 0).toFixed(2)}</span>
+                  ${trailingStopText}
+                  ${ratchetBadge}
                 </div>
               </div>
             `;

@@ -10,7 +10,8 @@ pub struct OrderBookMetrics {
     pub micro_price: Option<f64>,
     pub spread: Option<f64>,
     pub spread_bps: Option<f64>,
-    pub ofi_normalized: f64, // [-1.0 = heavy sell pressure, +1.0 = heavy buy pressure]
+    pub ofi_normalized: f64, // Instantaneous normalized [-1.0 to +1.0]
+    pub ofi_trend: f64,      // Multi-second smoothed OFI trend [-1.0 to +1.0]
     pub raw_ofi: f64,
     pub bid_depth_10: f64,
     pub ask_depth_10: f64,
@@ -29,6 +30,7 @@ pub struct MetricsCalculator {
     prev_best_ask_price: u64,
     prev_best_ask_qty: u64,
     ofi_ema: f64,
+    ofi_trend_ema: f64,
     ofi_variance_ema: f64,
     has_prev_state: bool,
 }
@@ -41,6 +43,7 @@ impl Default for MetricsCalculator {
             prev_best_ask_price: 0,
             prev_best_ask_qty: 0,
             ofi_ema: 0.0,
+            ofi_trend_ema: 0.0,
             ofi_variance_ema: 1.0,
             has_prev_state: false,
         }
@@ -111,12 +114,16 @@ impl MetricsCalculator {
                 // Instantaneous OFI
                 let ofi_delta = delta_v_bid - delta_v_ask;
 
-                // Smooth with exponential moving average (alpha = 0.1)
-                const ALPHA: f64 = 0.1;
-                self.ofi_ema = (ALPHA * ofi_delta) + ((1.0 - ALPHA) * self.ofi_ema);
+                // Fast EMA (alpha = 0.08) for responsiveness
+                const ALPHA_FAST: f64 = 0.08;
+                self.ofi_ema = (ALPHA_FAST * ofi_delta) + ((1.0 - ALPHA_FAST) * self.ofi_ema);
+
+                // Multi-second Slow Trend EMA (alpha = 0.015) to kill micro-noise
+                const ALPHA_SLOW: f64 = 0.015;
+                self.ofi_trend_ema = (ALPHA_SLOW * ofi_delta) + ((1.0 - ALPHA_SLOW) * self.ofi_trend_ema);
 
                 let diff = ofi_delta - self.ofi_ema;
-                self.ofi_variance_ema = (ALPHA * (diff * diff)) + ((1.0 - ALPHA) * self.ofi_variance_ema);
+                self.ofi_variance_ema = (ALPHA_FAST * (diff * diff)) + ((1.0 - ALPHA_FAST) * self.ofi_variance_ema);
             }
 
             self.prev_best_bid_price = bid.price;
@@ -144,6 +151,9 @@ impl MetricsCalculator {
         let z_score = self.ofi_ema / std_dev;
         let ofi_normalized = (z_score * 0.5).tanh().clamp(-1.0, 1.0);
 
+        let z_trend = self.ofi_trend_ema / std_dev;
+        let ofi_trend = (z_trend * 0.5).tanh().clamp(-1.0, 1.0);
+
         OrderBookMetrics {
             best_bid: top_bid.map(|b| b.price_f64()),
             best_ask: top_ask.map(|a| a.price_f64()),
@@ -152,6 +162,7 @@ impl MetricsCalculator {
             spread,
             spread_bps,
             ofi_normalized,
+            ofi_trend,
             raw_ofi: self.ofi_ema,
             bid_depth_10,
             ask_depth_10,

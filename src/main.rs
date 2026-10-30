@@ -74,6 +74,7 @@ async fn main() {
         spread: None,
         spread_bps: None,
         ofi_normalized: 0.0,
+        ofi_trend: 0.0,
         raw_ofi: 0.0,
         bid_depth_10: 0.0,
         ask_depth_10: 0.0,
@@ -200,7 +201,7 @@ async fn main() {
                         let metrics = engine.metrics_calc.compute(&mut engine.book, now);
 
                         // Update paper trader and process alerts internally without Telegram spam
-                        if let Some(alert) = paper_trader.update(sym, &metrics, &engine.book, now) {
+                        if let Some(alert) = paper_trader.update(sym, &metrics, &engine.book, &engine.recent_trades, now) {
                             match alert {
                                 PaperTradeAlert::Entered { symbol, side, entry_price, quantity, trigger_ofi, fee } => {
                                     info!(
@@ -278,6 +279,7 @@ async fn main() {
                             spread: None,
                             spread_bps: None,
                             ofi_normalized: 0.0,
+                            ofi_trend: 0.0,
                             raw_ofi: 0.0,
                             bid_depth_10: 0.0,
                             ask_depth_10: 0.0,

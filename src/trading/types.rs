@@ -14,6 +14,11 @@ pub struct Position {
     pub current_price: f64,
     pub unrealized_pnl: f64,
     pub return_pct: f64,
+
+    // Trailing Profit Ratchet & Anti-Churn Protection
+    pub peak_price: f64,
+    pub trailing_stop_price: Option<f64>,
+    pub breakeven_locked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
