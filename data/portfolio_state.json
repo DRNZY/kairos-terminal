@@ -1,0 +1,73 @@
+{
+  "initial_balance": 100000.0,
+  "available_cash": 24984.590636093515,
+  "total_realized_pnl": 0.0,
+  "positions": {
+    "SOLUSDT": {
+      "symbol": "SOLUSDT",
+      "side": "Bid",
+      "entry_price": 94.28176478954727,
+      "quantity": 265.1626224414042,
+      "cost_basis": 25000.0,
+      "entry_fee": 7.499999999999999,
+      "entry_time": 1793565937068,
+      "trigger_ofi": 0.09387611398902695,
+      "current_price": 94.285,
+      "unrealized_pnl": 0.8578568877954961,
+      "return_pct": 0.000034314275511819844,
+      "peak_price": 94.285,
+      "trailing_stop_price": null,
+      "breakeven_locked": false,
+      "ratchet_level": 0
+    },
+    "DOGEUSDT": {
+      "symbol": "DOGEUSDT",
+      "side": "Ask",
+      "entry_price": 0.07532017915816465,
+      "quantity": 331885.516432101,
+      "cost_basis": 24997.676557665847,
+      "entry_fee": 7.499302967299753,
+      "entry_time": 1793565937268,
+      "trigger_ofi": -0.1458832704530175,
+      "current_price": 0.075335,
+      "unrealized_pnl": -4.918822746483673,
+      "return_pct": -0.00019677119732054677,
+      "peak_price": 0.07532017915816465,
+      "trailing_stop_price": null,
+      "breakeven_locked": false,
+      "ratchet_level": 0
+    },
+    "ETHUSDT": {
+      "symbol": "ETHUSDT",
+      "side": "Ask",
+      "entry_price": 2262.87,
+      "quantity": 11.045811263039196,
+      "cost_basis": 24995.234932793504,
+      "entry_fee": 7.498570479838051,
+      "entry_time": 1793565938517,
+      "trigger_ofi": -0.1385853601598384,
+      "current_price": 2262.87,
+      "unrealized_pnl": 0.0,
+      "return_pct": 0.0,
+      "peak_price": 2262.87,
+      "trailing_stop_price": null,
+      "breakeven_locked": false,
+      "ratchet_level": 0
+    }
+  },
+  "closed_trades": [],
+  "adaptive_regime": "HIGH_ALPHA_CONVICTION",
+  "dynamic_tp_pct": 0.015,
+  "dynamic_sl_pct": -0.0065,
+  "dynamic_ofi_threshold": 0.08,
+  "compounding_multiplier": 1.0,
+  "asset_weights": {
+    "DOGEUSDT": 1.0,
+    "SOLUSDT": 1.0,
+    "BTCUSDT": 1.0,
+    "ETHUSDT": 1.0
+  },
+  "total_wins": 0,
+  "total_losses": 0,
+  "peak_equity": 100000.0
+}

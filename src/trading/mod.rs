@@ -1,6 +1,9 @@
+pub mod freqtrade;
 pub mod trader;
 pub mod types;
 
+#[allow(unused_imports)]
+pub use freqtrade::{FreqtradeProtections, FreqtradeRoiTable, FreqtradeTrailingStop};
 #[allow(unused_imports)]
 pub use trader::{PaperTradeAlert, PaperTrader};
 #[allow(unused_imports)]

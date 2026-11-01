@@ -86,7 +86,7 @@ async fn main() {
         timestamp: 0,
     };
 
-    let mut paper_trader = PaperTrader::new();
+    let mut paper_trader = PaperTrader::load_or_new();
     let initial_portfolio = paper_trader.summary();
 
     let initial_snapshot = TelemetrySnapshot {

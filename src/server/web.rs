@@ -310,16 +310,16 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
         <div class="flex justify-between items-center">
           <div class="flex items-center space-x-2">
             <span class="text-xs uppercase tracking-wider text-zinc-400 font-bold">Paper Portfolio</span>
-            <span id="adaptive-regime-badge" class="text-[9px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-semibold tracking-wider">REGIME: ALPHA_OPTIMAL</span>
+            <span id="memory-badge" class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-400 border border-emerald-800/80 font-bold tracking-wider flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>PERSISTED</span>
           </div>
           <div class="flex items-center space-x-2">
-            <span class="text-[9px] text-zinc-500 font-mono tracking-wider">HOURLY TG SYNC</span>
+            <span id="adaptive-regime-badge" class="text-[9px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-semibold tracking-wider">REGIME: HIGH_ALPHA_CONVICTION</span>
             <span id="pos-status-badge" class="text-xs px-2 py-0.5 rounded-full font-bold bg-zinc-800 text-zinc-400">0 ACTIVE</span>
           </div>
         </div>
 
         <!-- Portfolio Overview Grid -->
-        <div class="grid grid-cols-3 gap-2 bg-zinc-950/80 p-3 rounded-xl border border-zinc-800/80 text-xs num-mono">
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-2 bg-zinc-950/80 p-3 rounded-xl border border-zinc-800/80 text-xs num-mono">
           <div>
             <div class="text-zinc-500 text-[10px] uppercase tracking-wider font-semibold">Total Equity</div>
             <div id="port-equity" class="font-bold text-white text-sm tracking-tight">$100,000.00</div>
@@ -329,8 +329,26 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
             <div id="port-cash" class="font-semibold text-zinc-300 text-sm tracking-tight">$100,000.00</div>
           </div>
           <div>
+            <div class="text-zinc-500 text-[10px] uppercase tracking-wider font-semibold">Open PnL</div>
+            <div id="port-unrealized-pnl" class="font-bold text-zinc-400 text-sm tracking-tight">$0.00</div>
+          </div>
+          <div>
             <div class="text-zinc-500 text-[10px] uppercase tracking-wider font-semibold">Realized PnL</div>
             <div id="port-pnl" class="font-bold text-zinc-400 text-sm tracking-tight">$0.00 (+0.00%)</div>
+          </div>
+        </div>
+
+        <!-- Learned Asset Allocation Weights Ribbon -->
+        <div class="flex items-center justify-between text-[10px] num-mono bg-zinc-950/60 px-2.5 py-1.5 rounded-xl border border-zinc-900 text-zinc-400">
+          <span class="text-zinc-500 font-semibold uppercase tracking-wider text-[9px]">Learned Multipliers:</span>
+          <div id="asset-weights-display" class="flex items-center space-x-2">
+            <span>BTC <span id="weight-BTCUSDT" class="text-white font-bold">1.00x</span></span>
+            <span class="text-zinc-700">|</span>
+            <span>ETH <span id="weight-ETHUSDT" class="text-white font-bold">1.00x</span></span>
+            <span class="text-zinc-700">|</span>
+            <span>SOL <span id="weight-SOLUSDT" class="text-white font-bold">1.00x</span></span>
+            <span class="text-zinc-700">|</span>
+            <span>DOGE <span id="weight-DOGEUSDT" class="text-white font-bold">1.00x</span></span>
           </div>
         </div>
 
@@ -452,6 +470,7 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
 
     const elPortEquity = document.getElementById('port-equity');
     const elPortCash = document.getElementById('port-cash');
+    const elPortUnrealizedPnl = document.getElementById('port-unrealized-pnl');
     const elPortPnl = document.getElementById('port-pnl');
     const elPortWinrate = document.getElementById('port-winrate');
     const elPosBadge = document.getElementById('pos-status-badge');
@@ -641,26 +660,53 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       if (port) {
         elPortEquity.textContent = `$${port.total_equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         elPortCash.textContent = `$${port.available_cash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+        const unpnl = port.total_unrealized_pnl || 0.0;
+        const unpnlSign = unpnl >= 0 ? '+' : '';
+        const unpnlPct = port.initial_balance > 0 ? (unpnl / port.initial_balance) * 100 : 0.0;
+        if (elPortUnrealizedPnl) {
+          elPortUnrealizedPnl.textContent = `${unpnlSign}$${unpnl.toFixed(2)} (${unpnlSign}${unpnlPct.toFixed(2)}%)`;
+          elPortUnrealizedPnl.className = unpnl > 0.001
+            ? 'font-bold text-emerald-400 text-sm tracking-tight'
+            : (unpnl < -0.001 ? 'font-bold text-red-400 text-sm tracking-tight' : 'font-bold text-zinc-400 text-sm tracking-tight');
+        }
+
         const pnlSign = port.total_realized_pnl >= 0 ? '+' : '';
         const pnlPct = (port.total_realized_pnl / port.initial_balance) * 100;
         elPortPnl.textContent = `${pnlSign}$${port.total_realized_pnl.toFixed(2)} (${pnlSign}${pnlPct.toFixed(2)}%)`;
         elPortPnl.className = port.total_realized_pnl >= 0 ? 'font-bold text-emerald-400 text-sm tracking-tight' : 'font-bold text-red-400 text-sm tracking-tight';
 
         if (elAdaptiveBadge) {
-          elAdaptiveBadge.textContent = `REGIME: ${port.adaptive_regime || 'ALPHA_OPTIMAL'}`;
-          if (port.adaptive_regime === 'MOMENTUM_COMPOUNDING') {
+          elAdaptiveBadge.textContent = `REGIME: ${port.adaptive_regime || 'HIGH_ALPHA_CONVICTION'}`;
+          if (port.adaptive_regime === 'HYPER_COMPOUNDING') {
             elAdaptiveBadge.className = 'text-[9px] px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-semibold tracking-wider';
-          } else if (port.adaptive_regime === 'DEFENSIVE_SELECTIVE') {
+          } else if (port.adaptive_regime === 'DEFENSIVE_SURVIVAL') {
             elAdaptiveBadge.className = 'text-[9px] px-1.5 py-0.5 rounded bg-zinc-850 text-amber-400 border border-amber-900/60 font-semibold tracking-wider';
           } else {
             elAdaptiveBadge.className = 'text-[9px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-semibold tracking-wider';
           }
         }
 
+        if (port.asset_weights) {
+          for (const [sym, w] of Object.entries(port.asset_weights)) {
+            const el = document.getElementById('weight-' + sym);
+            if (el) {
+              el.textContent = `${w.toFixed(2)}x`;
+              if (w > 1.05) {
+                el.className = 'text-emerald-400 font-bold';
+              } else if (w < 0.95) {
+                el.className = 'text-red-400 font-bold';
+              } else {
+                el.className = 'text-white font-bold';
+              }
+            }
+          }
+        }
+
         if (elPortAdaptiveRules) {
-          const tp = ((port.dynamic_tp_pct || 0.003) * 100).toFixed(2);
-          const sl = ((port.dynamic_sl_pct || -0.0016) * 100).toFixed(2);
-          const ofi = (port.dynamic_ofi_threshold || 0.28).toFixed(2);
+          const tp = ((port.dynamic_tp_pct || 0.016) * 100).toFixed(2);
+          const sl = ((port.dynamic_sl_pct || -0.0075) * 100).toFixed(2);
+          const ofi = (port.dynamic_ofi_threshold || 0.20).toFixed(2);
           elPortAdaptiveRules.textContent = `TP: +${tp}% | SL: ${sl}% | OFI: ±${ofi}`;
         }
 
@@ -684,9 +730,11 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
             const pnlColor = pos.unrealized_pnl >= 0 ? 'text-emerald-400' : 'text-red-400';
             const pnlSignStr = pos.unrealized_pnl >= 0 ? '+' : '';
 
-            const ratchetBadge = pos.breakeven_locked
-              ? `<span class="px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 text-[9px] font-bold">RATCHET LOCKED</span>`
-              : `<span class="text-zinc-500 text-[10px]">OFI: ${(pos.trigger_ofi || 0).toFixed(2)}</span>`;
+            const ratchetBadge = (pos.ratchet_level && pos.ratchet_level > 0)
+              ? `<span class="px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 text-[9px] font-bold">RATCHET L${pos.ratchet_level}</span>`
+              : (pos.breakeven_locked
+                ? `<span class="px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 text-[9px] font-bold">BE LOCKED</span>`
+                : `<span class="text-zinc-500 text-[10px]">OFI: ${(pos.trigger_ofi || 0).toFixed(2)}</span>`);
 
             const trailingStopText = pos.trailing_stop_price
               ? `<span class="text-emerald-400 font-semibold">Stop: $${formatPrice(pos.symbol || activeSymbol, pos.trailing_stop_price)}</span>`

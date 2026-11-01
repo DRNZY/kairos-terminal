@@ -1,16 +1,22 @@
 use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::Path;
+use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use crate::engine::metrics::OrderBookMetrics;
 use crate::engine::orderbook::OrderBook;
 use crate::engine::types::{Side, TradeEvent};
 use super::types::{ClosedTrade, PaperPortfolioSummary, Position};
+use super::freqtrade::{FreqtradeProtections, FreqtradeRoiTable, FreqtradeTrailingStop};
 
+pub const STATE_FILE_PATH: &str = "data/portfolio_state.json";
 pub const INITIAL_BALANCE: f64 = 100_000.0;
-pub const BLENDED_FEE_RATE: f64 = 0.0003; // 0.03% institutional maker-pegged blended rate
-pub const BASE_EQUITY_ALLOCATION: f64 = 0.225; // 22.5% of total equity per asset
-pub const MIN_HOLD_DURATION_SECS: u64 = 45; // Anti-churn minimum holding buffer
-pub const CATASTROPHIC_STOP_PCT: f64 = -0.0035; // -0.35% hard emergency stop loss
+pub const BLENDED_FEE_RATE: f64 = 0.0003; // 0.03% institutional maker-pegged rate
+pub const BASE_EQUITY_ALLOCATION: f64 = 0.25; // 25% of total equity per position (max 3 concurrent = 75% deployed)
+pub const MIN_HOLD_DURATION_SECS: u64 = 20; // 20-second holding buffer
+pub const REENTRY_COOLDOWN_SECS: u64 = 45; // 45-second re-entry cooldown per asset to eliminate revenge churn
+pub const CATASTROPHIC_STOP_PCT: f64 = -0.0150; // -1.50% hard emergency circuit breaker
 
 #[derive(Debug, Clone)]
 pub enum PaperTradeAlert {
@@ -36,6 +42,24 @@ pub enum PaperTradeAlert {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistentState {
+    pub initial_balance: f64,
+    pub available_cash: f64,
+    pub total_realized_pnl: f64,
+    pub positions: HashMap<String, Position>,
+    pub closed_trades: Vec<ClosedTrade>,
+    pub adaptive_regime: String,
+    pub dynamic_tp_pct: f64,
+    pub dynamic_sl_pct: f64,
+    pub dynamic_ofi_threshold: f64,
+    pub compounding_multiplier: f64,
+    pub asset_weights: HashMap<String, f64>,
+    pub total_wins: usize,
+    pub total_losses: usize,
+    pub peak_equity: f64,
+}
+
 pub struct PaperTrader {
     pub initial_balance: f64,
     pub available_cash: f64,
@@ -43,36 +67,133 @@ pub struct PaperTrader {
     pub closed_trades: VecDeque<ClosedTrade>,
     pub total_realized_pnl: f64,
     signal_trackers: HashMap<String, (u32, u32)>, // (consecutive_long, consecutive_short)
+    last_exit_time: HashMap<String, u64>, // Symbol -> last exit timestamp (ms)
 
-    // Adaptive Self-Improving Parameters
+    // True Self-Improvement & Learning Parameters
     pub adaptive_regime: String,
     pub dynamic_tp_pct: f64,
     pub dynamic_sl_pct: f64,
     pub dynamic_ofi_threshold: f64,
     pub compounding_multiplier: f64,
+    pub asset_weights: HashMap<String, f64>, // Self-improving per-asset allocation weights
+    pub total_wins: usize,
+    pub total_losses: usize,
+    pub peak_equity: f64,
+
+    // Freqtrade Core Trading Algorithms
+    pub freq_roi: FreqtradeRoiTable,
+    pub freq_trailing: FreqtradeTrailingStop,
+    pub freq_protections: FreqtradeProtections,
 }
 
 impl Default for PaperTrader {
     fn default() -> Self {
+        let mut default_weights = HashMap::new();
+        default_weights.insert("BTCUSDT".to_string(), 1.0);
+        default_weights.insert("ETHUSDT".to_string(), 1.0);
+        default_weights.insert("SOLUSDT".to_string(), 1.0);
+        default_weights.insert("DOGEUSDT".to_string(), 1.0);
+
         Self {
             initial_balance: INITIAL_BALANCE,
             available_cash: INITIAL_BALANCE,
             positions: HashMap::new(),
-            closed_trades: VecDeque::with_capacity(200),
+            closed_trades: VecDeque::with_capacity(300),
             total_realized_pnl: 0.0,
             signal_trackers: HashMap::new(),
-            adaptive_regime: "ALPHA_OPTIMAL".to_string(),
-            dynamic_tp_pct: 0.0045,          // +0.45% base target
-            dynamic_sl_pct: -0.0018,         // -0.18% base stop
-            dynamic_ofi_threshold: 0.26,     // 0.26 OFI threshold
+            last_exit_time: HashMap::new(),
+            adaptive_regime: "HIGH_ALPHA_CONVICTION".to_string(),
+            dynamic_tp_pct: 0.0150,          // +1.50% dynamic TP target
+            dynamic_sl_pct: -0.0065,         // -0.65% stop loss
+            dynamic_ofi_threshold: 0.08,     // 0.08 active order flow momentum trigger
             compounding_multiplier: 1.0,     // 1.0x baseline
+            asset_weights: default_weights,
+            total_wins: 0,
+            total_losses: 0,
+            peak_equity: INITIAL_BALANCE,
+            freq_roi: FreqtradeRoiTable::default(),
+            freq_trailing: FreqtradeTrailingStop::default(),
+            freq_protections: FreqtradeProtections::default(),
         }
     }
 }
 
 impl PaperTrader {
-    pub fn new() -> Self {
-        Self::default()
+    /// Loads saved portfolio and reinforcement learning state from disk, or initializes fresh if none exists.
+    pub fn load_or_new() -> Self {
+        if Path::new(STATE_FILE_PATH).exists() {
+            if let Ok(content) = fs::read_to_string(STATE_FILE_PATH) {
+                if let Ok(saved) = serde_json::from_str::<PersistentState>(&content) {
+                    info!(
+                        "🧠 MEMORY LOADED: Restored portfolio from disk! Equity: ${:.2} | Realized PnL: ${:+.2} | Closed Trades: {} | Wins: {}/{}",
+                        saved.available_cash + saved.total_realized_pnl,
+                        saved.total_realized_pnl,
+                        saved.closed_trades.len(),
+                        saved.total_wins,
+                        saved.total_wins + saved.total_losses
+                    );
+
+                    let mut trades_deque = VecDeque::with_capacity(300);
+                    for t in saved.closed_trades {
+                        trades_deque.push_back(t);
+                    }
+
+                    return Self {
+                        initial_balance: saved.initial_balance,
+                        available_cash: saved.available_cash,
+                        positions: saved.positions,
+                        closed_trades: trades_deque,
+                        total_realized_pnl: saved.total_realized_pnl,
+                        signal_trackers: HashMap::new(),
+                        last_exit_time: HashMap::new(),
+                        adaptive_regime: saved.adaptive_regime,
+                        dynamic_tp_pct: saved.dynamic_tp_pct,
+                        dynamic_sl_pct: saved.dynamic_sl_pct,
+                        dynamic_ofi_threshold: if saved.dynamic_ofi_threshold > 0.15 { 0.08 } else { saved.dynamic_ofi_threshold },
+                        compounding_multiplier: saved.compounding_multiplier,
+                        asset_weights: saved.asset_weights,
+                        total_wins: saved.total_wins,
+                        total_losses: saved.total_losses,
+                        peak_equity: saved.peak_equity,
+                        freq_roi: FreqtradeRoiTable::default(),
+                        freq_trailing: FreqtradeTrailingStop::default(),
+                        freq_protections: FreqtradeProtections::default(),
+                    };
+                }
+            }
+        }
+
+        info!("🧠 MEMORY INITIALIZED: Fresh $100K state created. Persisting to {}", STATE_FILE_PATH);
+        let trader = Self::default();
+        trader.save_state();
+        trader
+    }
+
+    /// Persists the current portfolio state, trades, and learned weights to disk atomically.
+    pub fn save_state(&self) {
+        let state = PersistentState {
+            initial_balance: self.initial_balance,
+            available_cash: self.available_cash,
+            total_realized_pnl: self.total_realized_pnl,
+            positions: self.positions.clone(),
+            closed_trades: self.closed_trades.iter().cloned().collect(),
+            adaptive_regime: self.adaptive_regime.clone(),
+            dynamic_tp_pct: self.dynamic_tp_pct,
+            dynamic_sl_pct: self.dynamic_sl_pct,
+            dynamic_ofi_threshold: self.dynamic_ofi_threshold,
+            compounding_multiplier: self.compounding_multiplier,
+            asset_weights: self.asset_weights.clone(),
+            total_wins: self.total_wins,
+            total_losses: self.total_losses,
+            peak_equity: self.peak_equity,
+        };
+
+        if let Ok(json_str) = serde_json::to_string_pretty(&state) {
+            let tmp_path = format!("{}.tmp", STATE_FILE_PATH);
+            if fs::write(&tmp_path, json_str).is_ok() {
+                let _ = fs::rename(&tmp_path, STATE_FILE_PATH);
+            }
+        }
     }
 
     /// Calculate total mark-to-market equity.
@@ -84,7 +205,7 @@ impl PaperTrader {
         self.available_cash + pos_equity
     }
 
-    /// Evaluates live market conditions for a given symbol and executes paper orders.
+    /// Evaluates live market conditions for a given symbol and executes aggressive paper orders.
     pub fn update(
         &mut self,
         symbol: &str,
@@ -96,10 +217,15 @@ impl PaperTrader {
         let mid = metrics.mid_price?;
         let spread_bps = metrics.spread_bps.unwrap_or(999.0);
         let ofi = metrics.ofi_normalized;
-        let ofi_trend = metrics.ofi_trend;
-        let depth_ratio = metrics.depth_imbalance_ratio;
+        let _ofi_trend = metrics.ofi_trend;
+        let _depth_ratio = metrics.depth_imbalance_ratio;
 
-        // 1. If currently in a position for this symbol: update watermark, evaluate ratchet, check exits
+        let total_eq = self.total_equity();
+        if total_eq > self.peak_equity {
+            self.peak_equity = total_eq;
+        }
+
+        // 1. If currently in a position for this symbol: update watermark, evaluate multi-tier ratchet, check exits
         if let Some(pos) = self.positions.get_mut(symbol) {
             pos.current_price = mid;
 
@@ -115,27 +241,42 @@ impl PaperTrader {
 
             let hold_secs = ((now.saturating_sub(pos.entry_time)) / 1000).max(1);
 
-            // Trailing Profit Ratchet logic
             let mut exit_reason = None;
 
             match pos.side {
                 Side::Bid => {
                     pos.peak_price = pos.peak_price.max(mid);
 
-                    // Ratchet step 1: Lock Breakeven at +0.16%
-                    if pos.return_pct >= 0.0016 && !pos.breakeven_locked {
+                    // Multi-tier Aggressive Profit Ratchet
+                    // Tier 1: Lock Breakeven at +0.40% profit (protects fees + guaranteed gain)
+                    if pos.return_pct >= 0.0040 && pos.ratchet_level < 1 {
+                        pos.ratchet_level = 1;
                         pos.breakeven_locked = true;
-                        let lock_price = pos.entry_price * 1.0006; // guarantees net profit over fees
-                        pos.trailing_stop_price = Some(lock_price);
-                        info!(
-                            "RATCHET: Locked Breakeven on {} LONG at ${:.4} (+0.06% guaranteed net profit)",
-                            symbol, lock_price
-                        );
+                        pos.trailing_stop_price = Some(pos.entry_price * 1.0015);
+                        info!("🎯 RATCHET T1: Locked breakeven on {} LONG at ${:.4} (+0.15% locked)", symbol, pos.trailing_stop_price.unwrap());
+                    }
+                    // Tier 2: At +0.80% profit, ratchet stop to +0.45%
+                    if pos.return_pct >= 0.0080 && pos.ratchet_level < 2 {
+                        pos.ratchet_level = 2;
+                        pos.trailing_stop_price = Some(pos.entry_price * 1.0045);
+                        info!("🚀 RATCHET T2: Raised stop on {} LONG to ${:.4} (+0.45% locked)", symbol, pos.trailing_stop_price.unwrap());
+                    }
+                    // Tier 3: At +1.50% profit, ratchet stop to +1.00%
+                    if pos.return_pct >= 0.0150 && pos.ratchet_level < 3 {
+                        pos.ratchet_level = 3;
+                        pos.trailing_stop_price = Some(pos.entry_price * 1.0100);
+                        info!("💎 RATCHET T3: Raised stop on {} LONG to ${:.4} (+1.00% locked)", symbol, pos.trailing_stop_price.unwrap());
+                    }
+                    // Tier 4: At +2.50% profit, ratchet stop to +1.80%
+                    if pos.return_pct >= 0.0250 && pos.ratchet_level < 4 {
+                        pos.ratchet_level = 4;
+                        pos.trailing_stop_price = Some(pos.entry_price * 1.0180);
+                        info!("🔥 RATCHET T4: Raised stop on {} LONG to ${:.4} (+1.80% locked)", symbol, pos.trailing_stop_price.unwrap());
                     }
 
-                    // Ratchet step 2: Trailing profit stop trails 0.10% below peak
+                    // Dynamic Trailing: Once tier 1 is locked, trail 0.25% behind the highest peak price
                     if pos.breakeven_locked {
-                        let trail_price = pos.peak_price * (1.0 - 0.0010);
+                        let trail_price = pos.peak_price * (1.0 - 0.0025);
                         pos.trailing_stop_price = Some(pos.trailing_stop_price.map_or(trail_price, |c| c.max(trail_price)));
 
                         if let Some(stop_price) = pos.trailing_stop_price {
@@ -145,52 +286,23 @@ impl PaperTrader {
                         }
                     }
 
-                    // Dynamic Take Profit Target
-                    if exit_reason.is_none() && pos.return_pct >= self.dynamic_tp_pct {
-                        exit_reason = Some(format!("Dynamic TP Target (+{:.2}%)", pos.return_pct * 100.0));
-                    }
-
-                    // Emergency Catastrophic Stop Loss (Always active)
-                    if exit_reason.is_none() && pos.return_pct <= CATASTROPHIC_STOP_PCT {
-                        exit_reason = Some(format!("Emergency Stop Loss ({:.2}%)", pos.return_pct * 100.0));
-                    }
-
-                    // Anti-churn horizon check: Only evaluate dynamic stops and flow reversals after MIN_HOLD_DURATION_SECS
-                    if exit_reason.is_none() && hold_secs >= MIN_HOLD_DURATION_SECS && !pos.breakeven_locked {
-                        if pos.return_pct <= self.dynamic_sl_pct {
-                            exit_reason = Some(format!("Dynamic SL Cut ({:.2}%)", pos.return_pct * 100.0));
-                        } else if ofi_trend <= -0.32 {
-                            exit_reason = Some(format!("Sustained OFI Trend Reversal ({:.2})", ofi_trend));
-                        }
-                    }
-                }
-                Side::Ask => {
-                    pos.peak_price = pos.peak_price.min(mid);
-
-                    // Ratchet step 1: Lock Breakeven at +0.16%
-                    if pos.return_pct >= 0.0016 && !pos.breakeven_locked {
-                        pos.breakeven_locked = true;
-                        let lock_price = pos.entry_price * (1.0 - 0.0006);
-                        pos.trailing_stop_price = Some(lock_price);
-                        info!(
-                            "RATCHET: Locked Breakeven on {} SHORT at ${:.4} (+0.06% guaranteed net profit)",
-                            symbol, lock_price
-                        );
-                    }
-
-                    // Ratchet step 2: Trailing profit stop trails 0.10% above lowest peak
-                    if pos.breakeven_locked {
-                        let trail_price = pos.peak_price * (1.0 + 0.0010);
-                        pos.trailing_stop_price = Some(pos.trailing_stop_price.map_or(trail_price, |c| c.min(trail_price)));
-
-                        if let Some(stop_price) = pos.trailing_stop_price {
-                            if mid >= stop_price {
-                                exit_reason = Some(format!("Trailing Profit Ratchet Hit (+{:.2}%)", pos.return_pct * 100.0));
-                            }
+                    // Freqtrade Minimal ROI Table (Time-Decayed Profit Ladder)
+                    if exit_reason.is_none() {
+                        if let Some(_) = self.freq_roi.check_exit(hold_secs, pos.return_pct) {
+                            exit_reason = Some(format!("Freqtrade ROI Ladder Hit (+{:.2}%)", pos.return_pct * 100.0));
                         }
                     }
 
-                    // Dynamic Take Profit Target
+                    // Freqtrade Trailing Stop Loss Engine
+                    if exit_reason.is_none() {
+                        let (new_stop, triggered) = self.freq_trailing.evaluate_long(pos.entry_price, pos.peak_price, mid, pos.trailing_stop_price);
+                        pos.trailing_stop_price = new_stop;
+                        if triggered {
+                            exit_reason = Some(format!("Freqtrade Trailing Stop Hit (+{:.2}%)", pos.return_pct * 100.0));
+                        }
+                    }
+
+                    // Dynamic Take Profit Target (Big Win)
                     if exit_reason.is_none() && pos.return_pct >= self.dynamic_tp_pct {
                         exit_reason = Some(format!("Dynamic TP Target (+{:.2}%)", pos.return_pct * 100.0));
                     }
@@ -200,12 +312,77 @@ impl PaperTrader {
                         exit_reason = Some(format!("Emergency Stop Loss ({:.2}%)", pos.return_pct * 100.0));
                     }
 
-                    // Anti-churn horizon check
+                    // Dynamic Stop Loss (only after holding buffer to let trade breathe)
                     if exit_reason.is_none() && hold_secs >= MIN_HOLD_DURATION_SECS && !pos.breakeven_locked {
                         if pos.return_pct <= self.dynamic_sl_pct {
                             exit_reason = Some(format!("Dynamic SL Cut ({:.2}%)", pos.return_pct * 100.0));
-                        } else if ofi_trend >= 0.32 {
-                            exit_reason = Some(format!("Sustained OFI Trend Reversal (+{:.2})", ofi_trend));
+                        }
+                    }
+                }
+                Side::Ask => {
+                    pos.peak_price = pos.peak_price.min(mid);
+
+                    // Multi-tier Aggressive Profit Ratchet
+                    if pos.return_pct >= 0.0040 && pos.ratchet_level < 1 {
+                        pos.ratchet_level = 1;
+                        pos.breakeven_locked = true;
+                        pos.trailing_stop_price = Some(pos.entry_price * (1.0 - 0.0015));
+                        info!("🎯 RATCHET T1: Locked breakeven on {} SHORT at ${:.4} (+0.15% locked)", symbol, pos.trailing_stop_price.unwrap());
+                    }
+                    if pos.return_pct >= 0.0080 && pos.ratchet_level < 2 {
+                        pos.ratchet_level = 2;
+                        pos.trailing_stop_price = Some(pos.entry_price * (1.0 - 0.0045));
+                        info!("🚀 RATCHET T2: Lowered stop on {} SHORT to ${:.4} (+0.45% locked)", symbol, pos.trailing_stop_price.unwrap());
+                    }
+                    if pos.return_pct >= 0.0150 && pos.ratchet_level < 3 {
+                        pos.ratchet_level = 3;
+                        pos.trailing_stop_price = Some(pos.entry_price * (1.0 - 0.0100));
+                        info!("💎 RATCHET T3: Lowered stop on {} SHORT to ${:.4} (+1.00% locked)", symbol, pos.trailing_stop_price.unwrap());
+                    }
+                    if pos.return_pct >= 0.0250 && pos.ratchet_level < 4 {
+                        pos.ratchet_level = 4;
+                        pos.trailing_stop_price = Some(pos.entry_price * (1.0 - 0.0180));
+                        info!("🔥 RATCHET T4: Lowered stop on {} SHORT to ${:.4} (+1.80% locked)", symbol, pos.trailing_stop_price.unwrap());
+                    }
+
+                    if pos.breakeven_locked {
+                        let trail_price = pos.peak_price * (1.0 + 0.0025);
+                        pos.trailing_stop_price = Some(pos.trailing_stop_price.map_or(trail_price, |c| c.min(trail_price)));
+
+                        if let Some(stop_price) = pos.trailing_stop_price {
+                            if mid >= stop_price {
+                                exit_reason = Some(format!("Trailing Profit Ratchet Hit (+{:.2}%)", pos.return_pct * 100.0));
+                            }
+                        }
+                    }
+
+                    // Freqtrade Minimal ROI Table (Time-Decayed Profit Ladder)
+                    if exit_reason.is_none() {
+                        if let Some(_) = self.freq_roi.check_exit(hold_secs, pos.return_pct) {
+                            exit_reason = Some(format!("Freqtrade ROI Ladder Hit (+{:.2}%)", pos.return_pct * 100.0));
+                        }
+                    }
+
+                    // Freqtrade Trailing Stop Loss Engine
+                    if exit_reason.is_none() {
+                        let (new_stop, triggered) = self.freq_trailing.evaluate_short(pos.entry_price, pos.peak_price, mid, pos.trailing_stop_price);
+                        pos.trailing_stop_price = new_stop;
+                        if triggered {
+                            exit_reason = Some(format!("Freqtrade Trailing Stop Hit (+{:.2}%)", pos.return_pct * 100.0));
+                        }
+                    }
+
+                    if exit_reason.is_none() && pos.return_pct >= self.dynamic_tp_pct {
+                        exit_reason = Some(format!("Dynamic TP Target (+{:.2}%)", pos.return_pct * 100.0));
+                    }
+
+                    if exit_reason.is_none() && pos.return_pct <= CATASTROPHIC_STOP_PCT {
+                        exit_reason = Some(format!("Emergency Stop Loss ({:.2}%)", pos.return_pct * 100.0));
+                    }
+
+                    if exit_reason.is_none() && hold_secs >= MIN_HOLD_DURATION_SECS && !pos.breakeven_locked {
+                        if pos.return_pct <= self.dynamic_sl_pct {
+                            exit_reason = Some(format!("Dynamic SL Cut ({:.2}%)", pos.return_pct * 100.0));
                         }
                     }
                 }
@@ -218,13 +395,33 @@ impl PaperTrader {
             return None;
         }
 
-        // 2. If flat on this symbol: evaluate high-conviction entries using Smoothed OFI + CVD Trade Aggression
+        // 2. If flat on this symbol: evaluate high-conviction aggressive momentum entries
+        // Enforce re-entry cooldown per symbol
+        if let Some(last_exit) = self.last_exit_time.get(symbol) {
+            if now < *last_exit + (REENTRY_COOLDOWN_SECS * 1000) {
+                return None;
+            }
+        }
+
         let total_equity = self.total_equity();
-        let target_pos_size = (total_equity * BASE_EQUITY_ALLOCATION * self.compounding_multiplier)
+
+        // Freqtrade Protections: StoplossGuard & MaxDrawdown check
+        let (entry_allowed, block_reason) = self.freq_protections.is_entry_allowed(total_equity, self.peak_equity, now);
+        if !entry_allowed {
+            if let Some(reason) = block_reason {
+                tracing::debug!("Freqtrade protection: entry blocked - {}", reason);
+            }
+            return None;
+        }
+
+        // Self-improving asset weight factor (e.g. 1.2x for winning assets, 0.6x for losing assets)
+        let asset_weight = self.asset_weights.get(symbol).copied().unwrap_or(1.0);
+        let target_pos_size = (total_equity * BASE_EQUITY_ALLOCATION * self.compounding_multiplier * asset_weight)
             .min(self.available_cash * 0.95);
 
-        if spread_bps <= 4.0 && self.available_cash >= 2_000.0 && target_pos_size >= 1_000.0 {
-            // Compute 5-second Cumulative Volume Delta (CVD) from real trades
+        // Maximum 3 concurrent active positions (~75% equity utilization)
+        if self.positions.len() < 3 && spread_bps <= 4.0 && self.available_cash >= 5_000.0 && target_pos_size >= 5_000.0 {
+            // Compute short-horizon trade flow CVD (5 seconds)
             let five_sec_ago = now.saturating_sub(5000);
             let mut buy_vol = 0.0;
             let mut sell_vol = 0.0;
@@ -245,14 +442,15 @@ impl PaperTrader {
             let thresh = self.dynamic_ofi_threshold;
             let micro_skew = metrics.micro_price.map(|m| m - mid).unwrap_or(0.0);
 
-            // High-conviction entry: Instantaneous OFI + Smoothed Trend + Trade Aggression (CVD) alignment
-            let is_bullish = ofi >= thresh && ofi_trend >= 0.10 && (cvd_ratio >= 0.05 || (depth_ratio >= 0.60 && micro_skew > 0.0));
-            let is_bearish = ofi <= -thresh && ofi_trend <= -0.10 && (cvd_ratio <= -0.05 || (depth_ratio <= 0.40 && micro_skew < 0.0));
+            // Responsive Order Flow Momentum Trigger:
+            // Long: OFI >= threshold and (micro_skew positive OR positive CVD flow)
+            // Short: OFI <= -threshold and (micro_skew negative OR negative CVD flow)
+            let is_bullish = ofi >= thresh && (micro_skew >= 0.0 || cvd_ratio > 0.0);
+            let is_bearish = ofi <= -thresh && (micro_skew <= 0.0 || cvd_ratio < 0.0);
 
             if is_bullish {
                 tracker.0 += 1;
                 tracker.1 = 0;
-                // Require 2 consecutive ticks of confirmation to filter 100ms book flicker
                 if tracker.0 >= 2 {
                     tracker.0 = 0;
                     return Some(self.open_position(symbol, Side::Bid, target_pos_size, book, ofi, now));
@@ -265,8 +463,8 @@ impl PaperTrader {
                     return Some(self.open_position(symbol, Side::Ask, target_pos_size, book, ofi, now));
                 }
             } else {
-                tracker.0 = 0;
-                tracker.1 = 0;
+                if tracker.0 > 0 { tracker.0 -= 1; }
+                if tracker.1 > 0 { tracker.1 -= 1; }
             }
         }
 
@@ -302,14 +500,18 @@ impl PaperTrader {
             peak_price: avg_fill_price,
             trailing_stop_price: None,
             breakeven_locked: false,
+            ratchet_level: 0,
         };
 
         info!(
-            "PAPER TRADER: Opened {:?} on {} | Entry: ${:.4} | Size: {:.4} (${:.2}) | Fee: ${:.2} | Cash Remaining: ${:.2}",
+            "⚡ AGGRESSIVE ENTRY: Opened {:?} on {} | Entry: ${:.4} | Size: {:.4} (${:.2}) | Fee: ${:.2} | Cash Remaining: ${:.2}",
             side, symbol, avg_fill_price, qty, cost_basis, entry_fee, self.available_cash
         );
 
         self.positions.insert(symbol.to_string(), pos);
+
+        // Persist updated state to disk immediately
+        self.save_state();
 
         PaperTradeAlert::Entered {
             symbol: symbol.to_string(),
@@ -351,6 +553,27 @@ impl PaperTrader {
         self.available_cash += returned_cash;
         self.total_realized_pnl += net_pnl;
 
+        if net_pnl > 0.0 {
+            self.total_wins += 1;
+        } else {
+            self.total_losses += 1;
+            self.freq_protections.record_stoploss(now);
+        }
+
+        self.last_exit_time.insert(symbol.to_string(), now);
+
+        // TRUE SELF-IMPROVEMENT: Reinforce asset weight only on decisive directional outcomes (> 0.20% move)
+        let weight = self.asset_weights.entry(symbol.to_string()).or_insert(1.0);
+        if net_pnl.abs() >= pos.cost_basis * 0.0020 {
+            if net_pnl > 0.0 {
+                *weight = (*weight * 1.10).min(1.80); // Reward winning asset with up to 1.80x capital weight
+                info!("🧠 REINFORCEMENT LEARNING: {} won! Boosted asset capital weight to {:.2}x", symbol, *weight);
+            } else {
+                *weight = (*weight * 0.90).max(0.60); // Moderate demotion to 0.60x minimum to preserve capital without crippling
+                info!("🧠 REINFORCEMENT LEARNING: {} lost. Adjusted asset capital weight to {:.2}x", symbol, *weight);
+            }
+        }
+
         let closed = ClosedTrade {
             symbol: symbol.to_string(),
             side: pos.side,
@@ -367,16 +590,20 @@ impl PaperTrader {
         };
 
         info!(
-            "PAPER TRADER: Closed {:?} on {} | Exit: ${:.4} | Net PnL: ${:+.2} ({:+.2}%) | Duration: {}s | Reason: {}",
+            "💰 TRADE CLOSED: {:?} on {} | Exit: ${:.4} | Net PnL: ${:+.2} ({:+.2}%) | Duration: {}s | Reason: {}",
             pos.side, symbol, avg_exit_price, net_pnl, pnl_pct, duration_secs, reason
         );
 
         self.closed_trades.push_front(closed);
-        if self.closed_trades.len() > 200 {
+        if self.closed_trades.len() > 300 {
             self.closed_trades.pop_back();
         }
 
+        // Trigger adaptive self-improvement tuning
         self.evaluate_and_adapt_strategy();
+
+        // Persist state to disk
+        self.save_state();
 
         PaperTradeAlert::Exited {
             symbol: symbol.to_string(),
@@ -394,7 +621,7 @@ impl PaperTrader {
 
     /// Evaluates rolling performance across recent trades and tunes engine parameters.
     fn evaluate_and_adapt_strategy(&mut self) {
-        let sample_size = self.closed_trades.len().min(15);
+        let sample_size = self.closed_trades.len().min(20);
         if sample_size < 3 {
             return;
         }
@@ -419,33 +646,37 @@ impl PaperTrader {
             3.0
         };
 
+        // Kelly-inspired dynamic compounding multiplier
+        let kelly_compounding = (1.0 + (win_rate - 0.45) * 1.5).clamp(0.70, 1.65);
+        self.compounding_multiplier = kelly_compounding;
+
         if win_rate >= 0.55 && profit_factor >= 1.25 {
-            self.adaptive_regime = "MOMENTUM_COMPOUNDING".to_string();
-            self.dynamic_tp_pct = 0.0055;         // Ride winners to +0.55%
-            self.dynamic_sl_pct = -0.0018;
-            self.dynamic_ofi_threshold = 0.24;
-            self.compounding_multiplier = 1.15;
-        } else if win_rate < 0.40 && sample_size >= 6 {
-            self.adaptive_regime = "DEFENSIVE_SELECTIVE".to_string();
-            self.dynamic_tp_pct = 0.0035;         // Take gains at +0.35%
-            self.dynamic_sl_pct = -0.0016;
-            self.dynamic_ofi_threshold = 0.32;    // Strict filter
-            self.compounding_multiplier = 0.85;
+            // High Momentum Expansion: Let runners fly to +2.50%
+            self.adaptive_regime = "HYPER_COMPOUNDING".to_string();
+            self.dynamic_tp_pct = 0.0250;         // Target +2.50% massive win
+            self.dynamic_sl_pct = -0.0085;        // Give trade room to run
+            self.dynamic_ofi_threshold = 0.28;    // Aggressive entry
+        } else if win_rate < 0.35 && sample_size >= 8 {
+            // Defensive Chop Mode
+            self.adaptive_regime = "DEFENSIVE_SURVIVAL".to_string();
+            self.dynamic_tp_pct = 0.0120;         // Target +1.20%
+            self.dynamic_sl_pct = -0.0065;        // Tighter stop
+            self.dynamic_ofi_threshold = 0.38;    // Require higher conviction
         } else {
-            self.adaptive_regime = "ALPHA_OPTIMAL".to_string();
-            self.dynamic_tp_pct = 0.0045;         // +0.45% base
-            self.dynamic_sl_pct = -0.0018;
-            self.dynamic_ofi_threshold = 0.26;
-            self.compounding_multiplier = 1.00;
+            // High Alpha Baseline
+            self.adaptive_regime = "HIGH_ALPHA_CONVICTION".to_string();
+            self.dynamic_tp_pct = 0.0180;         // +1.80% target
+            self.dynamic_sl_pct = -0.0075;        // -0.75% stop
+            self.dynamic_ofi_threshold = 0.32;
         }
 
         info!(
-            "ADAPTATION: Regime={} | WinRate={:.1}% | ProfitFactor={:.2} | TP={:.2}% | SL={:.2}% | OFI_Thresh={:.2} | Compounding={:.2}x",
-            self.adaptive_regime, win_rate * 100.0, profit_factor, self.dynamic_tp_pct * 100.0, self.dynamic_sl_pct * 100.0, self.dynamic_ofi_threshold, self.compounding_multiplier
+            "🧠 ADAPTATION: Regime={} | WinRate={:.1}% | ProfitFactor={:.2} | TP={:.2}% | SL={:.2}% | Compounding={:.2}x",
+            self.adaptive_regime, win_rate * 100.0, profit_factor, self.dynamic_tp_pct * 100.0, self.dynamic_sl_pct * 100.0, self.compounding_multiplier
         );
     }
 
-    /// Fill simulation walking orderbook depth by target USD with institutional blended fee rate.
+    /// Fill simulation walking orderbook depth by target USD.
     fn simulate_market_fill_usd(&self, side: Side, target_usd: f64, book: &OrderBook) -> (f64, f64, f64, f64) {
         let mut remaining_usd = target_usd;
         let mut total_qty = 0.0;
@@ -551,10 +782,9 @@ impl PaperTrader {
         }
 
         let total_equity = self.total_equity();
-        let wins = self.closed_trades.iter().filter(|t| t.pnl > 0.0).count();
-        let total = self.closed_trades.len();
-        let win_rate = if total > 0 {
-            (wins as f64 / total as f64) * 100.0
+        let total_trades_count = self.total_wins + self.total_losses;
+        let win_rate = if total_trades_count > 0 {
+            (self.total_wins as f64 / total_trades_count as f64) * 100.0
         } else {
             0.0
         };
@@ -567,8 +797,8 @@ impl PaperTrader {
             total_equity,
             total_realized_pnl: self.total_realized_pnl,
             total_unrealized_pnl: total_unrealized,
-            total_trades: total,
-            winning_trades: wins,
+            total_trades: total_trades_count,
+            winning_trades: self.total_wins,
             win_rate,
             positions: open_positions,
             position: first_pos,
@@ -577,6 +807,9 @@ impl PaperTrader {
             dynamic_sl_pct: self.dynamic_sl_pct,
             dynamic_ofi_threshold: self.dynamic_ofi_threshold,
             compounding_multiplier: self.compounding_multiplier,
+            asset_weights: self.asset_weights.clone(),
+            peak_equity: self.peak_equity,
+            memory_persisted: true,
         }
     }
 }

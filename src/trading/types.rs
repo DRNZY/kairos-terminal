@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use crate::engine::types::Side;
 
@@ -15,10 +16,11 @@ pub struct Position {
     pub unrealized_pnl: f64,
     pub return_pct: f64,
 
-    // Trailing Profit Ratchet & Anti-Churn Protection
+    // High-Aggression Trailing Profit Ratchet
     pub peak_price: f64,
     pub trailing_stop_price: Option<f64>,
     pub breakeven_locked: bool,
+    pub ratchet_level: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +56,9 @@ pub struct PaperPortfolioSummary {
     pub dynamic_sl_pct: f64,
     pub dynamic_ofi_threshold: f64,
     pub compounding_multiplier: f64,
+    pub asset_weights: HashMap<String, f64>,
+    pub peak_equity: f64,
+    pub memory_persisted: bool,
 }
 
 #[derive(Debug, Clone)]
