@@ -11,7 +11,7 @@ use super::types::{ClosedTrade, PaperPortfolioSummary, Position};
 use super::freqtrade::{FreqtradeProtections, FreqtradeRoiTable, FreqtradeTrailingStop};
 
 pub const STATE_FILE_PATH: &str = "data/portfolio_state.json";
-pub const INITIAL_BALANCE: f64 = 100_000.0;
+pub const INITIAL_BALANCE: f64 = 100.0;
 pub const BLENDED_FEE_RATE: f64 = 0.0003; // 0.03% institutional maker-pegged rate
 pub const BASE_EQUITY_ALLOCATION: f64 = 0.25; // 25% of total equity per position (max 3 concurrent = 75% deployed)
 pub const MIN_HOLD_DURATION_SECS: u64 = 20; // 20-second holding buffer
@@ -420,7 +420,7 @@ impl PaperTrader {
             .min(self.available_cash * 0.95);
 
         // Maximum 3 concurrent active positions (~75% equity utilization)
-        if self.positions.len() < 3 && spread_bps <= 4.0 && self.available_cash >= 5_000.0 && target_pos_size >= 5_000.0 {
+        if self.positions.len() < 3 && spread_bps <= 4.0 && self.available_cash >= 5.0 && target_pos_size >= 5.0 {
             // Compute short-horizon trade flow CVD (5 seconds)
             let five_sec_ago = now.saturating_sub(5000);
             let mut buy_vol = 0.0;
