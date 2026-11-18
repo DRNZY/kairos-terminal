@@ -21,6 +21,12 @@ pub struct Position {
     pub trailing_stop_price: Option<f64>,
     pub breakeven_locked: bool,
     pub ratchet_level: u32,
+    #[serde(default = "default_order_type")]
+    pub order_type: String,
+}
+
+fn default_order_type() -> String {
+    "MAKER".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +43,12 @@ pub struct ClosedTrade {
     pub duration_secs: u64,
     pub exit_reason: String,
     pub timestamp: u64,
+    #[serde(default = "default_maker_taker")]
+    pub maker_vs_taker: String,
+}
+
+fn default_maker_taker() -> String {
+    "MAKER/MAKER".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +71,14 @@ pub struct PaperPortfolioSummary {
     pub asset_weights: HashMap<String, f64>,
     pub peak_equity: f64,
     pub memory_persisted: bool,
+    #[serde(default)]
+    pub profit_factor: f64,
+    #[serde(default)]
+    pub avg_win: f64,
+    #[serde(default)]
+    pub avg_loss: f64,
+    #[serde(default)]
+    pub total_fees_paid: f64,
 }
 
 #[derive(Debug, Clone)]

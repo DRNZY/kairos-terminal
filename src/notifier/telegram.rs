@@ -58,16 +58,17 @@ impl TelegramNotifier {
         }
     }
 
-    /// Startup notification confirming $100k balance, self-improving engine, and 1-hour report interval.
+    /// Startup notification confirming capital baseline, self-improving engine, and 1-hour report interval.
     pub fn notify_online(&self, pairs: &[&str], initial_balance: f64) {
         let pairs_str = pairs.join(", ");
         let text = format!(
-            "💎 *KAIROS ENGINE ONLINE: $100K CAPITAL RESET*\n\
+            "💎 *KAIROS ENGINE ONLINE: CAPITAL BASELINE*\n\
              ─────────────────────────\n\
              • *Monitored Pairs:* {pairs_str}\n\
              • *Starting Capital:* `${initial_balance:.2}` USDT\n\
              • *Execution Mode:* Self-Improving Adaptive OFI Momentum\n\
-             • *Position Sizing:* 22.5% Dynamic Compounding per Asset\n\
+             • *Order Types:* Post-Only Limit (Maker) / Emergency SL (Taker)\n\
+             • *Compounding Multiplier:* 1.00x Flat Sizing Locked\n\
              • *Telegram Schedule:* Hourly Concise P&L Reports (0 Spam)\n\
              • *Dashboard:* `http://localhost:3000`\n\
              • *Engine Status:* Synchronized with Binance Spot L2",
@@ -92,12 +93,18 @@ impl TelegramNotifier {
                     let side_str = if p.side == crate::engine::types::Side::Bid { "LONG" } else { "SHORT" };
                     let ret_sign = if p.unrealized_pnl >= 0.0 { "+" } else { "" };
                     format!(
-                        "  └ *{}* {}: ${:.4} (uPnL: {}${:.2} / {}{:.2}%)",
-                        p.symbol, side_str, p.entry_price, ret_sign, p.unrealized_pnl, ret_sign, p.return_pct * 100.0
+                        "  └ *{}* {} [{}]: ${:.4} (uPnL: {}${:.2} / {}{:.2}%)",
+                        p.symbol, side_str, p.order_type, p.entry_price, ret_sign, p.unrealized_pnl, ret_sign, p.return_pct * 100.0
                     )
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
+        };
+
+        let payoff_ratio = if summary.avg_loss > 0.0 {
+            summary.avg_win / summary.avg_loss
+        } else {
+            0.0
         };
 
         let text = format!(
@@ -110,12 +117,16 @@ impl TelegramNotifier {
              • *Unrealized P&L:* `${:+.2}` USDT\n\
              ─────────────────────────\n\
              • *Trade Stats:* {} total | {} wins | *{:.1}% win rate*\n\
+             • *Profit Factor:* `{:.2}` | *Payoff Ratio:* `{:.2}x`\n\
+             • *Avg Win:* `+${:.2}` | *Avg Loss:* `-${:.2}`\n\
+             • *Total Fees Paid:* `${:.2}` USDT\n\
+             ─────────────────────────\n\
              • *Adaptive AI Regime:* `{}`\n\
-             • *Self-Tuned Parameters:*\n\
-               ├ Dynamic TP: `+{:.2}%`\n\
-               ├ Dynamic SL: `{:.2}%`\n\
+             • *Execution Parameters:*\n\
+               ├ Dynamic TP: `+{:.2}%` (Limit Maker)\n\
+               ├ Dynamic SL: `{:.2}%` (Market Taker)\n\
                ├ Flow OFI Hurdle: `{:.2}`\n\
-               └ Compounding Scale: `{:.2}x`\n\
+               └ Compounding Scale: `{:.2}x` (Flat Locked)\n\
              ─────────────────────────\n\
              • *Open Risk Positions:*\n\
              {}\n\
@@ -131,6 +142,11 @@ impl TelegramNotifier {
             summary.total_trades,
             summary.winning_trades,
             summary.win_rate,
+            summary.profit_factor,
+            payoff_ratio,
+            summary.avg_win,
+            summary.avg_loss,
+            summary.total_fees_paid,
             summary.adaptive_regime,
             summary.dynamic_tp_pct * 100.0,
             summary.dynamic_sl_pct * 100.0,

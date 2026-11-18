@@ -86,7 +86,15 @@ async fn main() {
         timestamp: 0,
     };
 
-    let mut paper_trader = PaperTrader::load_or_new();
+    let args: Vec<String> = std::env::args().collect();
+    let reset_session = args.iter().any(|a| a == "--reset" || a == "--reset-session" || a == "-r");
+
+    let mut paper_trader = if reset_session {
+        info!("🔄 CLI RESET: Reset flag detected. Initializing fresh $100 baseline.");
+        PaperTrader::reset_state()
+    } else {
+        PaperTrader::load_or_new()
+    };
     let initial_portfolio = paper_trader.summary();
 
     let initial_snapshot = TelemetrySnapshot {
@@ -205,7 +213,7 @@ async fn main() {
                             match alert {
                                 PaperTradeAlert::Entered { symbol, side, entry_price, quantity, trigger_ofi, fee } => {
                                     info!(
-                                        "EXECUTION: Entered {:?} on {} at ${:.4} (Qty: {:.4}, OFI: {:.2}, Fee: ${:.2})",
+                                        "EXECUTION: Entered {:?} on {} [MAKER] at ${:.4} (Qty: {:.4}, OFI: {:.2}, Fee: ${:.2})",
                                         side, symbol, entry_price, quantity, trigger_ofi, fee
                                     );
                                 }
