@@ -10,7 +10,6 @@ use axum::{
     Router,
 };
 use tokio::sync::{mpsc::UnboundedSender, watch::Receiver};
-use tower_http::cors::CorsLayer;
 use tracing::info;
 
 use super::telemetry::TelemetrySnapshot;
@@ -33,7 +32,6 @@ pub async fn start_server(
         .route("/api/reset", post(reset_handler))
         .route("/api/news-log", get(news_log_handler))
         .route("/api/engine-log", get(engine_log_handler))
-        .layer(CorsLayer::permissive())
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port))
@@ -64,7 +62,27 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     }
 }
 
-async fn reset_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+/// KAIROS_API_TOKEN unset -> open (LAN appliance default). Set -> require
+/// matching `x-kairos-token` header. Fail-open only when unconfigured.
+fn token_ok(provided: Option<&str>, expected: Option<&str>) -> bool {
+    match expected {
+        None => true,
+        Some(exp) => provided == Some(exp),
+    }
+}
+
+async fn reset_handler(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> Json<serde_json::Value> {
+    let expected = std::env::var("KAIROS_API_TOKEN").ok().filter(|v| !v.is_empty());
+    let provided = headers.get("x-kairos-token").and_then(|v| v.to_str().ok());
+    if !token_ok(provided, expected.as_deref()) {
+        return Json(serde_json::json!({
+            "ok": false,
+            "error": "unauthorized: set KAIROS_API_TOKEN or send x-kairos-token"
+        }));
+    }
     let _ = state.reset_tx.send(());
     Json(serde_json::json!({
         "ok": true,
@@ -134,6 +152,16 @@ mod tests {
     fn strips_tracing_ansi_codes() {
         let dirty = "\u{1b}[2m2026-12-15T19:30:08Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m trader: hello";
         assert_eq!(strip_ansi(dirty), "2026-12-15T19:30:08Z  INFO trader: hello");
+    }
+
+    #[test]
+    fn token_gate_logic() {
+        use super::token_ok;
+        assert!(token_ok(None, None)); // unconfigured: open (LAN default)
+        assert!(token_ok(Some("anything"), None));
+        assert!(!token_ok(None, Some("s3cret"))); // configured: missing -> deny
+        assert!(!token_ok(Some("wrong"), Some("s3cret")));
+        assert!(token_ok(Some("s3cret"), Some("s3cret")));
     }
 
     #[test]

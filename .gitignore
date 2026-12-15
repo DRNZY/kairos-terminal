@@ -3,3 +3,7 @@
 .env.*
 !.env.example
 *.log
+data/
+*.bak*
+/market-intel-engine
+.superpowers/

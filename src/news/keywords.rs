@@ -270,11 +270,12 @@ mod tests {
 
     fn db_from(content: &str, tag: &str) -> KeywordDb {
         // Exercise the real file-loading path, not just from_str.
-        let path = std::env::temp_dir().join(format!(
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-tmp").join(format!(
             "kairos_news_keywords_{}_{}.txt",
             std::process::id(),
             tag
         ));
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create test-tmp dir");
         std::fs::write(&path, content).expect("write temp corpus");
         let db = KeywordDb::load(&path).expect("load temp corpus");
         let _ = std::fs::remove_file(&path);

@@ -543,7 +543,7 @@ mod tests {
 
     #[test]
     fn news_log_appends_valid_jsonl() {
-        let mut path = std::env::temp_dir();
+        let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-tmp");
         path.push(format!("kairos-newslog-test-{}.jsonl", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let ps = path.to_str().unwrap();

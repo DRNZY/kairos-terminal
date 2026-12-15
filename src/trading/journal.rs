@@ -83,7 +83,7 @@ mod tests {
     use std::fs;
 
     fn tmp_path(tag: &str) -> PathBuf {
-        let mut p = std::env::temp_dir();
+        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-tmp");
         p.push(format!("kairos-journal-{}-{}.jsonl", tag, std::process::id()));
         let _ = fs::remove_file(&p);
         p
