@@ -19,16 +19,50 @@ pub const MAKER_FEE_RATE: f64 = 0.0002; // 0.02%
 pub const TAKER_FEE_RATE: f64 = 0.0005; // 0.05%
 pub const BASE_EQUITY_ALLOCATION: f64 = 0.35;
 pub const CATASTROPHIC_STOP_PCT: f64 = -0.0150;
-pub const BREAKEVEN_TRIGGER_PCT: f64 = 0.0060; // +0.60% (1R)
-pub const BREAKEVEN_STOP_PCT: f64 = 0.0012; // +0.12% (guaranteed net positive after all roundtrip fees)
+pub const BREAKEVEN_TRIGGER_PCT: f64 = 0.0045; // +0.45% locks earlier, stop sits clear of noise
+pub const BREAKEVEN_STOP_PCT: f64 = 0.0030; // +0.30%: >4x round-trip fees (0.07%), outside spread noise
 pub const PARTIAL_TP_TRIGGER_PCT: f64 = 0.0090; // +0.90% (1.5R)
 pub const PARTIAL_TP_FRACTION: f64 = 0.5;
-pub const TRAILING_DELTA_PCT: f64 = 0.0055; // 0.55% behind peak for runner (breathing room)
+pub const TRAILING_DELTA_PCT: f64 = 0.0040; // 0.40% behind peak for runner (tighter profit protection)
 pub const POST_ONLY_TIMEOUT_MS: u64 = 12_000;
 pub const REENTRY_COOLDOWN_SECS: u64 = 180;
 pub const PAIR_COOLDOWN_MS: u64 = 20 * 60 * 1000; // 20m after 2 consecutive stop-outs
 pub const VALIDATION_TARGET_TRADES: usize = 200;
 pub const MAX_CONCURRENT_POSITIONS: usize = 2;
+pub const MAX_HOLD_MS: u64 = 4 * 60 * 60 * 1000; // 4h time-stop: no-progress positions exit
+pub const DRAWDOWN_HALT_PCT: f64 = 0.03; // halt entries 3% below peak equity
+pub const DRAWDOWN_HALT_MS: u64 = 24 * 60 * 60 * 1000;
+pub const ADMITTED_SYMBOLS: [&str; 2] = ["BTCUSDT", "ETHUSDT"];
+
+/// Bleed-fix admission list. SOL/DOGE 90-trade ledger: 19%/18% win rates —
+/// OFI-momentum entries on thin books were adversely selected. Bench them
+/// until per-symbol PF > 1 is proven in forward paper.
+pub fn symbol_admitted(symbol: &str) -> bool {
+    ADMITTED_SYMBOLS.contains(&symbol)
+}
+
+/// Fee gate: expected move (ATR fraction) must cover 3x round-trip fees plus
+/// spread, and clear a 0.15% minimum range. Replaces the old atr >= 1.2% gate
+/// that starved entries for days at a time.
+pub fn fee_gate_ok(atr_frac: f64, spread_bps: f64) -> bool {
+    let expected_bps = atr_frac * 10_000.0;
+    let cost_bps = (MAKER_FEE_RATE + TAKER_FEE_RATE) * 10_000.0 + spread_bps;
+    atr_frac >= 0.0015 && expected_bps >= 3.0 * cost_bps
+}
+
+/// Exit fee split: take-profits execute maker (post-only at target), protective
+/// exits (SL/BE/time) execute taker so a fast move cannot skip the fill.
+pub fn exit_fee_rate(reason: &str) -> f64 {
+    match reason {
+        "TP_HIT" | "PARTIAL_TP" => MAKER_FEE_RATE,
+        _ => TAKER_FEE_RATE,
+    }
+}
+
+/// Drawdown governor predicate: equity more than DRAWDOWN_HALT_PCT below peak.
+pub fn drawdown_halted(equity: f64, peak: f64) -> bool {
+    peak > 0.0 && equity < peak * (1.0 - DRAWDOWN_HALT_PCT)
+}
 
 #[derive(Debug, Clone)]
 pub enum PaperTradeAlert {
@@ -104,6 +138,8 @@ pub struct PersistentState {
     pub pair_stopouts: HashMap<String, u32>,
     #[serde(default)]
     pub pair_cooldown_until: HashMap<String, u64>,
+    #[serde(default)]
+    pub halted_until: u64,
 }
 
 pub struct PaperTrader {
@@ -132,6 +168,7 @@ pub struct PaperTrader {
     journal: TradeJournal,
     pair_stopouts: HashMap<String, u32>,
     pair_cooldown_until: HashMap<String, u64>,
+    halted_until: u64,
 }
 
 impl Default for PaperTrader {
@@ -167,6 +204,7 @@ impl Default for PaperTrader {
             filters,
             pending_entries: HashMap::new(),
             journal: TradeJournal::new(JOURNAL_FILE_PATH),
+            halted_until: 0,
             pair_stopouts: HashMap::new(),
             pair_cooldown_until: HashMap::new(),
         }
@@ -236,6 +274,7 @@ impl PaperTrader {
                         filters,
                         pending_entries: HashMap::new(),
                         journal: TradeJournal::new(JOURNAL_FILE_PATH),
+                        halted_until: saved.halted_until,
                         pair_stopouts: saved.pair_stopouts,
                         pair_cooldown_until: saved.pair_cooldown_until,
                     };
@@ -273,6 +312,7 @@ impl PaperTrader {
             last_trade_ts: self.last_trade_ts,
             pair_stopouts: self.pair_stopouts.clone(),
             pair_cooldown_until: self.pair_cooldown_until.clone(),
+            halted_until: self.halted_until,
         }
     }
 
@@ -312,6 +352,7 @@ impl PaperTrader {
         self.pending_entries.clear();
         self.pair_stopouts.clear();
         self.pair_cooldown_until.clear();
+        self.halted_until = 0;
         self.freq_protections = FreqtradeProtections::default();
         self.save_state();
         info!("🔄 SESSION RESET: clean $100.00 baseline, 200-trade validation lock engaged.");
@@ -489,6 +530,10 @@ impl PaperTrader {
                     Side::Ask => pos.entry_price * (1.0 - sl_pct),
                 });
 
+                if now.saturating_sub(pos.entry_time) > MAX_HOLD_MS {
+                    exit_decision = Some(("TIME_STOP".to_string(), false));
+                }
+
                 match pos.side {
                     Side::Bid => {
                         pos.peak_price = pos.peak_price.max(mid);
@@ -639,6 +684,22 @@ impl PaperTrader {
                 return None;
             }
         }
+        if !symbol_admitted(symbol) {
+            return None;
+        }
+        if now < self.halted_until {
+            return None;
+        }
+        if drawdown_halted(self.total_equity(), self.peak_equity) {
+            self.halted_until = now + DRAWDOWN_HALT_MS;
+            info!(
+                "🛑 DRAWDOWN GOVERNOR: equity ${:.2} >3% below peak ${:.2}; entries halted 24h",
+                self.total_equity(),
+                self.peak_equity
+            );
+            self.save_state();
+            return None;
+        }
 
         let total_equity = self.total_equity();
         let (entry_allowed, block_reason) =
@@ -657,7 +718,7 @@ impl PaperTrader {
             return None;
         }
 
-        let volatility_ok = metrics.atr_15m.unwrap_or(0.0) >= 0.0120;
+        let volatility_ok = fee_gate_ok(metrics.atr_15m.unwrap_or(0.0), spread_bps);
         let long_trend = if let Some(vwap) = metrics.vwap_1h {
             mid > vwap
         } else {
@@ -897,7 +958,7 @@ impl PaperTrader {
             .expect("close_position called without open position");
         let close_side = pos.side.opposite();
         let (avg_exit_price, gross_value, exit_fee) =
-            self.simulate_market_fill_qty(close_side, pos.quantity, book);
+            self.simulate_market_fill_qty(close_side, pos.quantity, book, exit_fee_rate(reason));
 
         let gross_pnl = match pos.side {
             Side::Bid => gross_value - pos.cost_basis,
@@ -942,7 +1003,9 @@ impl PaperTrader {
         self.last_exit_time.insert(symbol.to_string(), now);
         self.last_trade_ts = now;
 
-        let maker_vs_taker = if pos.entry_maker {
+        let maker_vs_taker = if pos.entry_maker && exit_fee_rate(reason) == MAKER_FEE_RATE {
+            "MAKER_ENTRY/MAKER_EXIT"
+        } else if pos.entry_maker {
             "MAKER_ENTRY/TAKER_EXIT"
         } else {
             "TAKER_ENTRY/TAKER_EXIT"
@@ -1016,7 +1079,7 @@ impl PaperTrader {
 
         let close_side = pos.side.opposite();
         let (avg_exit_price, gross_value, exit_fee) =
-            self.simulate_market_fill_qty(close_side, close_qty, book);
+            self.simulate_market_fill_qty(close_side, close_qty, book, MAKER_FEE_RATE);
         let fraction = close_qty / pos.quantity;
         let closed_cost_basis = pos.cost_basis * fraction;
         let closed_entry_fee = pos.entry_fee * fraction;
@@ -1045,9 +1108,9 @@ impl PaperTrader {
         self.pair_stopouts.insert(symbol.to_string(), 0);
 
         let maker_vs_taker = if pos.entry_maker {
-            "MAKER_ENTRY/TAKER_EXIT"
+            "MAKER_ENTRY/MAKER_EXIT"
         } else {
-            "TAKER_ENTRY/TAKER_EXIT"
+            "TAKER_ENTRY/MAKER_EXIT"
         };
 
         let closed = ClosedTrade {
@@ -1177,6 +1240,7 @@ impl PaperTrader {
         side: Side,
         target_qty: f64,
         book: &OrderBook,
+        fee_rate: f64,
     ) -> (f64, f64, f64) {
         let mut remaining_qty = target_qty;
         let mut total_qty = 0.0;
@@ -1215,7 +1279,7 @@ impl PaperTrader {
         } else {
             0.0
         };
-        let fee = total_value * TAKER_FEE_RATE;
+        let fee = total_value * fee_rate;
         (avg_price, total_value, fee)
     }
 
@@ -1403,5 +1467,52 @@ impl PaperTrader {
             decoded.closed_trades.len()
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod bleed_fix_tests {
+    use super::*;
+
+    #[test]
+    fn fee_gate_rejects_thin_edge() {
+        // 10bps ATR vs 8bps costs (7bps fees + 1bp spread): 10 < 3*8 -> reject
+        assert!(!fee_gate_ok(0.0010, 1.0));
+        // 20bps ATR vs 24bps hurdle -> reject
+        assert!(!fee_gate_ok(0.0020, 1.0));
+        // 30bps ATR vs 24bps hurdle -> accept
+        assert!(fee_gate_ok(0.0030, 1.0));
+        // missing ATR (0.0) -> reject
+        assert!(!fee_gate_ok(0.0, 1.0));
+    }
+
+    #[test]
+    fn exit_fee_rate_maker_only_for_take_profits() {
+        assert_eq!(exit_fee_rate("TP_HIT"), MAKER_FEE_RATE);
+        assert_eq!(exit_fee_rate("PARTIAL_TP"), MAKER_FEE_RATE);
+        assert_eq!(exit_fee_rate("SL_HIT"), TAKER_FEE_RATE);
+        assert_eq!(exit_fee_rate("BE_STOP"), TAKER_FEE_RATE);
+        assert_eq!(exit_fee_rate("TIME_STOP"), TAKER_FEE_RATE);
+    }
+
+    #[test]
+    fn symbol_admission_btc_eth_only() {
+        assert!(symbol_admitted("BTCUSDT"));
+        assert!(symbol_admitted("ETHUSDT"));
+        assert!(!symbol_admitted("SOLUSDT"));
+        assert!(!symbol_admitted("DOGEUSDT"));
+    }
+
+    #[test]
+    fn drawdown_halt_triggers_at_3pct_from_peak() {
+        assert!(drawdown_halted(96.0, 100.0));
+        assert!(!drawdown_halted(98.0, 100.0));
+        assert!(!drawdown_halted(50.0, 0.0));
+    }
+
+    #[test]
+    fn breakeven_stop_covers_roundtrip_fees_twice() {
+        let roundtrip = MAKER_FEE_RATE + TAKER_FEE_RATE;
+        assert!(BREAKEVEN_STOP_PCT > 2.0 * roundtrip);
     }
 }
