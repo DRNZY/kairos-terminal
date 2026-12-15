@@ -9,9 +9,11 @@ use crate::engine::orderbook::OrderBook;
 use crate::engine::types::{Side, TradeEvent};
 use super::types::{ClosedTrade, PaperPortfolioSummary, Position};
 use super::freqtrade::FreqtradeProtections;
+use super::journal::{entry_event, exit_event, TradeJournal};
 use super::filters::{default_filters, SymbolFilters};
 
 pub const STATE_FILE_PATH: &str = "data/portfolio_state.json";
+pub const JOURNAL_FILE_PATH: &str = "data/trade_journal.jsonl";
 pub const INITIAL_BALANCE: f64 = 100.0;
 pub const MAKER_FEE_RATE: f64 = 0.0002; // 0.02%
 pub const TAKER_FEE_RATE: f64 = 0.0005; // 0.05%
@@ -127,6 +129,7 @@ pub struct PaperTrader {
     pub freq_protections: FreqtradeProtections,
     pub filters: HashMap<String, SymbolFilters>,
     pending_entries: HashMap<String, PendingEntry>,
+    journal: TradeJournal,
     pair_stopouts: HashMap<String, u32>,
     pair_cooldown_until: HashMap<String, u64>,
 }
@@ -163,6 +166,7 @@ impl Default for PaperTrader {
             freq_protections: FreqtradeProtections::default(),
             filters,
             pending_entries: HashMap::new(),
+            journal: TradeJournal::new(JOURNAL_FILE_PATH),
             pair_stopouts: HashMap::new(),
             pair_cooldown_until: HashMap::new(),
         }
@@ -231,6 +235,7 @@ impl PaperTrader {
                         freq_protections: FreqtradeProtections::default(),
                         filters,
                         pending_entries: HashMap::new(),
+                        journal: TradeJournal::new(JOURNAL_FILE_PATH),
                         pair_stopouts: saved.pair_stopouts,
                         pair_cooldown_until: saved.pair_cooldown_until,
                     };
@@ -848,6 +853,17 @@ impl PaperTrader {
 
         self.positions.insert(symbol.to_string(), pos);
         self.last_trade_ts = now;
+        self.journal_append(&entry_event(
+            symbol,
+            if side == Side::Bid { "LONG" } else { "SHORT" },
+            limit_price,
+            qty,
+            cost_basis,
+            entry_fee,
+            ofi,
+            &self.adaptive_regime.clone(),
+            now,
+        ));
         self.save_state();
 
         Some(PaperTradeAlert::Entered {
@@ -860,6 +876,12 @@ impl PaperTrader {
             order_type: "POST_ONLY".to_string(),
             maker_vs_taker: "MAKER".to_string(),
         })
+    }
+
+    fn journal_append(&self, event: &serde_json::Value) {
+        if let Err(e) = self.journal.append_event(event) {
+            tracing::warn!("trade journal append failed (continuing trading): {}", e);
+        }
     }
 
     fn close_position(
@@ -943,6 +965,8 @@ impl PaperTrader {
             partial: false,
             timestamp: now,
         };
+
+        self.journal_append(&exit_event(&closed, pos.trigger_ofi, &self.adaptive_regime.clone()));
 
         info!(
             "💰 TRADE CLOSED: {:?} {} @ ${:.4} | net ${:+.2} ({:+.2}%) | {}s | {} | {}",
@@ -1043,6 +1067,8 @@ impl PaperTrader {
             partial: true,
             timestamp: now,
         };
+
+        self.journal_append(&exit_event(&closed, pos.trigger_ofi, &self.adaptive_regime.clone()));
 
         self.closed_trades.push_front(closed);
         if self.closed_trades.len() > 300 {

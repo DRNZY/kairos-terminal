@@ -1,5 +1,6 @@
 pub mod filters;
 pub mod freqtrade;
+pub mod journal;
 pub mod trader;
 pub mod types;
 
