@@ -915,6 +915,36 @@
       </div>
     </section>
 
+    <!-- 5. NEWS BREAKER LOG -->
+    <section class="glass executions-card" id="news-card">
+      <div class="card-title-row">
+        <div class="card-title">
+          <span>News breaker log</span>
+          <span class="mono" style="color: var(--text-muted); font-size: 12px;" id="news-count">0</span>
+        </div>
+        <div class="mono" id="news-status" style="font-size: 10px; color: var(--text-dim);">waiting for feed…</div>
+      </div>
+      <div class="exec-table-wrap" style="max-height: 200px;">
+        <table class="exec-table mono">
+          <thead>
+            <tr><th>Time</th><th>Group</th><th>Keyword</th><th>Action</th><th>Headline</th></tr>
+          </thead>
+          <tbody id="news-body">
+            <tr><td colspan="5" style="text-align: center; padding: 12px; color: var(--text-muted);">Awaiting news hits…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 6. ENGINE LOG (journald tail) -->
+    <section class="glass executions-card" id="englog-card">
+      <div class="card-title-row">
+        <div class="card-title"><span>Engine log</span></div>
+        <div class="mono" style="font-size: 10px; color: var(--text-dim);">journald · market-intel-engine · auto-refresh 60s</div>
+      </div>
+      <pre id="engine-log" class="mono" style="font-size: 10px; line-height: 1.5; color: var(--text-muted); max-height: 280px; overflow: auto; white-space: pre; padding: 8px 4px;">loading…</pre>
+    </section>
+
     <!-- Bottom Footer -->
     <footer class="glass footer">
       <div class="mono">Nodes: 192.168.0.176 [Workstation] • 192.168.0.171 [Surface] • 192.168.0.149 [Pi Zero]</div>
@@ -10372,6 +10402,54 @@ fn fs() -> @location(0) vec4<f32> {
       } catch (e) {
         console.warn('liquidGL init failed; header stays flat:', e);
       }
+    });
+  </script>
+  <script>
+    // News breaker log + engine log panels (poll /api/news-log, /api/engine-log)
+    function esc(s) {
+      const d = document.createElement('div');
+      d.textContent = s == null ? '' : String(s);
+      return d.innerHTML;
+    }
+    async function pollNewsLog() {
+      try {
+        const res = await fetch('/api/news-log');
+        if (!res.ok) return;
+        const data = await res.json();
+        const entries = data.entries || [];
+        const body = document.getElementById('news-body');
+        const countEl = document.getElementById('news-count');
+        const statusEl = document.getElementById('news-status');
+        if (countEl) countEl.textContent = entries.length;
+        if (!entries.length) {
+          if (statusEl) statusEl.textContent = 'no hits recorded yet';
+          return;
+        }
+        if (statusEl) statusEl.textContent = 'latest ' + new Date(entries[0].ts_ms).toLocaleTimeString();
+        body.innerHTML = entries.map(e => {
+          const t = e.ts_ms ? new Date(e.ts_ms).toLocaleTimeString() : '—';
+          return '<tr><td>' + esc(t) + '</td><td>' + esc(e.group) + '</td><td>' + esc(e.keyword) +
+                 '</td><td>' + esc(e.action) + '</td><td style="white-space: normal;">' + esc(e.title) + '</td></tr>';
+        }).join('');
+      } catch (e) {}
+    }
+    async function pollEngineLog() {
+      try {
+        const res = await fetch('/api/engine-log');
+        if (!res.ok) return;
+        const data = await res.json();
+        const el = document.getElementById('engine-log');
+        if (el && data.lines) {
+          el.textContent = data.lines.join('\n');
+          el.scrollTop = el.scrollHeight;
+        }
+      } catch (e) {}
+    }
+    window.addEventListener('load', () => {
+      pollNewsLog();
+      pollEngineLog();
+      setInterval(pollNewsLog, 30000);
+      setInterval(pollEngineLog, 60000);
     });
   </script>
 </body>

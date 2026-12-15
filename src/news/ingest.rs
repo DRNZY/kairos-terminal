@@ -27,6 +27,36 @@ pub const DEFAULT_FEEDS: [&str; 4] = [
 ];
 
 const POLL_INTERVAL_SECS: u64 = 120;
+pub const NEWS_LOG_PATH: &str = "data/news_log.jsonl";
+
+fn action_label(action: &Action) -> String {
+    match action {
+        Action::LogOnly => "log only".to_string(),
+        Action::HaltNewEntries { mins } => format!("halt entries {}m", mins),
+        Action::BlockSymbol { mins } => format!("block symbol {}m", mins),
+        Action::WidenStops { mult } => format!("widen stops x{:.1}", mult),
+    }
+}
+
+fn append_news_log_at(path: &str, entry: &serde_json::Value) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(f, "{entry}")
+}
+
+fn append_news_log(entry: &serde_json::Value) {
+    if let Err(e) = append_news_log_at(NEWS_LOG_PATH, entry) {
+        warn!("news log append failed (continuing): {}", e);
+    }
+}
 const KNOWN_SYMBOLS: [&str; 4] = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT"];
 const BARE_TICKERS: [(&str, &str); 4] = [
     ("BTC", "BTCUSDT"),
@@ -363,6 +393,14 @@ fn process_headline(
             "NEWS HIT group={:?} keyword={:?} action={:?} title={:?}",
             hit.group, hit.keyword, action, title
         );
+        append_news_log(&serde_json::json!({
+            "event": "hit",
+            "ts_ms": now * 1000,
+            "group": format!("{:?}", hit.group),
+            "keyword": hit.keyword,
+            "action": action_label(&action),
+            "title": title,
+        }));
         if let Action::BlockSymbol { mins } = action {
             let symbols = extract_symbols(title);
             if symbols.is_empty() {
@@ -501,5 +539,32 @@ mod tests {
     #[test]
     fn fail_closed_directive_halts() {
         assert!(NewsDirective::fail_closed().halt_entries);
+    }
+
+    #[test]
+    fn news_log_appends_valid_jsonl() {
+        let mut path = std::env::temp_dir();
+        path.push(format!("kairos-newslog-test-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let ps = path.to_str().unwrap();
+        append_news_log_at(ps, &serde_json::json!({"event": "hit", "group": "Macro"})).unwrap();
+        append_news_log_at(ps, &serde_json::json!({"event": "hit", "group": "Regulation"})).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        for line in text.lines() {
+            assert!(serde_json::from_str::<serde_json::Value>(line).is_ok());
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn action_labels_are_human_readable() {
+        assert_eq!(action_label(&Action::LogOnly), "log only");
+        assert_eq!(action_label(&Action::HaltNewEntries { mins: 240 }), "halt entries 240m");
+        assert_eq!(action_label(&Action::BlockSymbol { mins: 1440 }), "block symbol 1440m");
+    }
+
+    #[test]
+    fn dummy_placeholder() {
     }
 }

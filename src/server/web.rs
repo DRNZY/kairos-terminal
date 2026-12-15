@@ -31,6 +31,8 @@ pub async fn start_server(
         .route("/", get(dashboard_html))
         .route("/ws", get(ws_handler))
         .route("/api/reset", post(reset_handler))
+        .route("/api/news-log", get(news_log_handler))
+        .route("/api/engine-log", get(engine_log_handler))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
@@ -68,6 +70,38 @@ async fn reset_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::V
         "ok": true,
         "message": "session reset queued: $100.00 baseline, trade log cleared"
     }))
+}
+
+/// Last 50 news-breaker hits (newest first) from data/news_log.jsonl.
+async fn news_log_handler() -> Json<serde_json::Value> {
+    let entries: Vec<serde_json::Value> = match tokio::fs::read_to_string("data/news_log.jsonl").await {
+        Ok(text) => text
+            .lines()
+            .rev()
+            .take(50)
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    Json(serde_json::json!({ "entries": entries }))
+}
+
+/// Last 80 journald lines for this service (fixed args, no user input).
+async fn engine_log_handler() -> Json<serde_json::Value> {
+    let joined = tokio::task::spawn_blocking(|| {
+        std::process::Command::new("journalctl")
+            .args(["-u", "market-intel-engine.service", "-n", "80", "--no-pager", "--output=cat"])
+            .output()
+    })
+    .await;
+    let lines: Vec<String> = match joined {
+        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Json(serde_json::json!({ "lines": lines }))
 }
 
 async fn dashboard_html() -> Html<String> {
