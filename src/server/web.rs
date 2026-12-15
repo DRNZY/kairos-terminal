@@ -97,11 +97,49 @@ async fn engine_log_handler() -> Json<serde_json::Value> {
     let lines: Vec<String> = match joined {
         Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout)
             .lines()
-            .map(|l| l.to_string())
+            .map(strip_ansi)
             .collect(),
         _ => Vec::new(),
     };
     Json(serde_json::json!({ "lines": lines }))
+}
+
+/// Strip CSI escape sequences (tracing's ANSI colors land in journald and
+/// would render as garbage bytes in the browser panel).
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next() == Some('[') {
+                for nc in chars.by_ref() {
+                    // CSI final byte is 0x40..=0x7e
+                    if ('\u{40}'..='\u{7e}').contains(&nc) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_ansi;
+
+    #[test]
+    fn strips_tracing_ansi_codes() {
+        let dirty = "\u{1b}[2m2026-12-15T19:30:08Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m trader: hello";
+        assert_eq!(strip_ansi(dirty), "2026-12-15T19:30:08Z  INFO trader: hello");
+    }
+
+    #[test]
+    fn plain_line_unchanged() {
+        assert_eq!(strip_ansi("no escapes here"), "no escapes here");
+    }
 }
 
 async fn dashboard_html() -> Html<String> {
