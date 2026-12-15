@@ -122,6 +122,101 @@ fn compute_directive(breaker_halted: bool, cycle_ok: bool, blocked: Vec<String>)
     }
 }
 
+/// Freshness window for feed items: at most 6h old, at most 1h in the
+/// future. Undated items are processed (cannot judge their age).
+const MAX_ITEM_AGE_SECS: i64 = 6 * 3_600;
+const MAX_FUTURE_SKEW_SECS: i64 = 3_600;
+
+fn is_fresh(published_secs: Option<i64>, now: i64) -> bool {
+    match published_secs {
+        None => true,
+        Some(ts) => ts >= now - MAX_ITEM_AGE_SECS && ts <= now + MAX_FUTURE_SKEW_SECS,
+    }
+}
+
+/// Per-feed failure backoff in poll cycles: 1->2, 2->4, 3->8, then capped.
+fn backoff_cycles(streak: u32) -> u32 {
+    if streak == 0 {
+        0
+    } else {
+        (1u32 << streak.min(4)).min(16)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FeedItem {
+    title: String,
+    published_secs: Option<i64>,
+}
+
+fn parse_pub_date(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(s) {
+        return Some(dt.timestamp());
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp());
+    }
+    // Fallback for feeds with wrong/missing weekday labels: drop the
+    // weekday field and parse the numeric core directly.
+    let no_weekday = s.split_once(", ").map(|(_, rest)| rest).unwrap_or(s);
+    let normalized = no_weekday.replace(" GMT", " +0000").replace(" UT", " +0000");
+    if let Ok(dt) = chrono::DateTime::parse_from_str(&normalized, "%d %b %Y %H:%M:%S %z") {
+        return Some(dt.timestamp());
+    }
+    None
+}
+
+/// Extract per-item (title, optional publish epoch) pairs from RSS <item>
+/// or Atom <entry> segments.
+fn extract_items(xml: &str) -> Vec<FeedItem> {
+    let mut items = Vec::new();
+    let mut rest = xml;
+    loop {
+        let next_item = rest.find("<item").map(|i| i);
+        let next_entry = rest.find("<entry").map(|i| i);
+        let start = match (next_item, next_entry) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => break,
+        };
+        let segment = &rest[start..];
+        let end = segment
+            .find("</item>")
+            .map(|i| i + 7)
+            .or_else(|| segment.find("</entry>").map(|i| i + 8))
+            .unwrap_or(segment.len());
+        let seg = &segment[..end];
+        if let Some(title) = extract_tag_text(seg, "title") {
+            let published = ["pubDate", "published", "updated", "dc:date"]
+                .iter()
+                .find_map(|tag| extract_tag_text(seg, tag))
+                .and_then(|d| parse_pub_date(&d));
+            items.push(FeedItem {
+                title: decode_entities(title.trim()),
+                published_secs: published,
+            });
+        }
+        rest = &segment[end..];
+        if rest.is_empty() {
+            break;
+        }
+    }
+    items
+}
+
+fn extract_tag_text<'a>(seg: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}");
+    let start = seg.find(&open)?;
+    let after = &seg[start..];
+    let gt = after.find('>')?;
+    let body = &after[gt + 1..];
+    let close = format!("</{tag}>");
+    let end = body.find(&close)?;
+    Some(&body[..end])
+}
+
 fn now_secs() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -156,7 +251,7 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
 
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent("kairos-news-breaker/1.0")
+        .user_agent("KairosNewsBreaker/1.0 (paper-trading circuit breaker; contact: local@localhost)")
         .build()
     {
         Ok(c) => c,
@@ -171,22 +266,47 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
     let mut seen: HashSet<String> = HashSet::new();
     let mut blocked_mirror: HashMap<String, i64> = HashMap::new();
 
+    // Per-feed (failure streak, cycles left to skip) for exponential backoff
+    // on 429s and other fetch failures.
+    let mut feed_state: HashMap<&str, (u32, u32)> = HashMap::new();
+
     loop {
         let now = now_secs();
         let mut cycle_ok = false;
+        let mut stale_skipped: usize = 0;
         for feed in DEFAULT_FEEDS {
-            match fetch_titles(&client, feed).await {
-                Ok(titles) => {
+            let state = feed_state.entry(feed).or_insert((0, 0));
+            if state.1 > 0 {
+                state.1 -= 1;
+                continue;
+            }
+            match fetch_items(&client, feed).await {
+                Ok(items) => {
                     cycle_ok = true;
-                    for title in titles {
-                        if !seen.insert(title.clone()) {
+                    state.0 = 0;
+                    for item in items {
+                        if !seen.insert(item.title.clone()) {
                             continue;
                         }
-                        process_headline(&title, &db, &mut breaker, &mut blocked_mirror, now);
+                        if !is_fresh(item.published_secs, now) {
+                            stale_skipped += 1;
+                            continue;
+                        }
+                        process_headline(&item.title, &db, &mut breaker, &mut blocked_mirror, now);
                     }
                 }
-                Err(e) => warn!("NEWS feed {} fetch failed: {}", feed, e),
+                Err(e) => {
+                    state.0 += 1;
+                    state.1 = backoff_cycles(state.0);
+                    warn!(
+                        "NEWS feed {} fetch failed: {} (backing off {} cycles)",
+                        feed, e, state.1
+                    );
+                }
             }
+        }
+        if stale_skipped > 0 {
+            info!("NEWS cycle: skipped {} stale headlines (>{}h old)", stale_skipped, MAX_ITEM_AGE_SECS / 3600);
         }
         if seen.len() > 10_000 {
             seen.clear();
@@ -208,7 +328,7 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
     }
 }
 
-async fn fetch_titles(client: &reqwest::Client, url: &str) -> Result<Vec<String>, String> {
+async fn fetch_items(client: &reqwest::Client, url: &str) -> Result<Vec<FeedItem>, String> {
     let resp = client
         .get(url)
         .send()
@@ -218,7 +338,7 @@ async fn fetch_titles(client: &reqwest::Client, url: &str) -> Result<Vec<String>
         return Err(format!("http {}", resp.status()));
     }
     let body = resp.text().await.map_err(|e| e.to_string())?;
-    Ok(extract_titles(&body))
+    Ok(extract_items(&body))
 }
 
 fn process_headline(
@@ -333,6 +453,44 @@ mod tests {
         assert!(text.len() >= 1_048_576, "corpus shrank below 1MiB: {}", text.len());
         assert!(!text.lines().any(|l| l == "REGULATION\tban"),
             "bare 'ban' substring-matches bank/banking/banner -> spurious 4h halts");
+    }
+
+    #[test]
+    fn freshness_window_rejects_stale_and_future() {
+        let now = 1_700_000_000;
+        assert!(is_fresh(Some(now - 3_600), now)); // 1h old: fresh
+        assert!(!is_fresh(Some(now - 7 * 3_600), now)); // 7h old: stale backlog
+        assert!(!is_fresh(Some(now + 7_200), now)); // 2h in future: junk
+        assert!(is_fresh(None, now)); // undated: cannot judge, process
+    }
+
+    #[test]
+    fn extract_items_pairs_title_with_pubdate() {
+        let xml = "<rss><channel><item><title>Fresh story</title>                   <pubDate>Tue, 15 Dec 2026 17:00:00 GMT</pubDate></item>                   <item><title>Old story</title>                   <pubDate>Fri, 11 Dec 2026 17:00:00 GMT</pubDate></item>                   <item><title>Undated story</title></item></channel></rss>";
+        let items = extract_items(xml);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].title, "Fresh story");
+        assert!(items[0].published_secs.is_some());
+        assert!(items[1].published_secs.unwrap() < items[0].published_secs.unwrap() - 3 * 86_400);
+        assert!(items[2].published_secs.is_none());
+    }
+
+    #[test]
+    fn backoff_grows_exponentially_and_caps() {
+        assert_eq!(backoff_cycles(1), 2);
+        assert_eq!(backoff_cycles(2), 4);
+        assert_eq!(backoff_cycles(3), 8);
+        assert_eq!(backoff_cycles(10), 16);
+        assert_eq!(backoff_cycles(0), 0);
+    }
+
+    #[test]
+    fn shipped_corpus_has_no_generic_bare_tokens() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/news-corpus/keywords.txt");
+        let text = std::fs::read_to_string(path).expect("corpus file must exist in repo");
+        for banned in ["HACK_EXPLOIT\thack", "HACK_EXPLOIT\thacked", "HACK_EXPLOIT\tbreach", "FRAUD_RUG\tscam"] {
+            assert!(!text.lines().any(|l| l == banned), "generic bare token still present: {banned}");
+        }
     }
 
     #[test]

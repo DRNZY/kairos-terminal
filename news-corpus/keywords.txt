@@ -5980,7 +5980,6 @@ HACK_EXPLOIT	bnb token protocol hacked
 HACK_EXPLOIT	bnb token smart contract exploited
 HACK_EXPLOIT	bnb token treasury wallet compromised
 HACK_EXPLOIT	bnb treasury wallet compromised
-HACK_EXPLOIT	breach
 HACK_EXPLOIT	bridge compromised
 HACK_EXPLOIT	bridge drained
 HACK_EXPLOIT	bridge exploit
@@ -6174,7 +6173,6 @@ HACK_EXPLOIT	governance attack drains protocol
 HACK_EXPLOIT	governance exploit
 HACK_EXPLOIT	governance exploit hits defi protocol
 HACK_EXPLOIT	governance vulnerability exploited
-HACK_EXPLOIT	hack
 HACK_EXPLOIT	hack drains amm pool
 HACK_EXPLOIT	hack drains bridge
 HACK_EXPLOIT	hack drains cross chain bridge
@@ -6195,7 +6193,6 @@ HACK_EXPLOIT	hack drains token bridge
 HACK_EXPLOIT	hack drains vault
 HACK_EXPLOIT	hack drains wrapped token bridge
 HACK_EXPLOIT	hack drains yield vault
-HACK_EXPLOIT	hacked
 HACK_EXPLOIT	hacker drains wallet
 HACK_EXPLOIT	hacker steals funds
 HACK_EXPLOIT	hackers target binance
@@ -19756,7 +19753,6 @@ FRAUD_RUG	rug pull steals $50 million
 FRAUD_RUG	rug pull steals $500 million
 FRAUD_RUG	rug pulled
 FRAUD_RUG	rugpulled
-FRAUD_RUG	scam
 FRAUD_RUG	seed phrase phishing site
 FRAUD_RUG	sei devs pull liquidity
 FRAUD_RUG	sei presale rug pull
