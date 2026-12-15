@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use super::orderbook::OrderBook;
-use super::types::{qty_to_f64, Side};
+use super::types::qty_to_f64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderBookMetrics {
@@ -179,7 +179,7 @@ impl MetricsCalculator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::types::{PRICE_SCALE, QTY_SCALE};
+    use crate::engine::types::{Side, PRICE_SCALE, QTY_SCALE};
 
     fn book_with(bid_price: f64, bid_qty: f64, ask_price: f64, ask_qty: f64) -> OrderBook {
         let mut book = OrderBook::new("TESTUSDT");

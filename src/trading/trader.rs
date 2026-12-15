@@ -302,11 +302,10 @@ impl PaperTrader {
                     }
 
                     // Freqtrade Minimal ROI Table (Time-Decayed Profit Ladder)
-                    if exit_reason.is_none() {
-                        if let Some(_) = self.freq_roi.check_exit(hold_secs, pos.return_pct) {
+                    if exit_reason.is_none()
+                        && self.freq_roi.check_exit(hold_secs, pos.return_pct).is_some() {
                             exit_reason = Some(format!("Freqtrade ROI Ladder Hit (+{:.2}%)", pos.return_pct * 100.0));
                         }
-                    }
 
                     // Freqtrade Trailing Stop Loss Engine
                     if exit_reason.is_none() {
@@ -328,11 +327,10 @@ impl PaperTrader {
                     }
 
                     // Dynamic Stop Loss (only after holding buffer to let trade breathe)
-                    if exit_reason.is_none() && hold_secs >= MIN_HOLD_DURATION_SECS && !pos.breakeven_locked {
-                        if pos.return_pct <= self.dynamic_sl_pct {
+                    if exit_reason.is_none() && hold_secs >= MIN_HOLD_DURATION_SECS && !pos.breakeven_locked
+                        && pos.return_pct <= self.dynamic_sl_pct {
                             exit_reason = Some(format!("Dynamic SL Cut ({:.2}%)", pos.return_pct * 100.0));
                         }
-                    }
                 }
                 Side::Ask => {
                     pos.peak_price = pos.peak_price.min(mid);
@@ -373,11 +371,10 @@ impl PaperTrader {
                     }
 
                     // Freqtrade Minimal ROI Table (Time-Decayed Profit Ladder)
-                    if exit_reason.is_none() {
-                        if let Some(_) = self.freq_roi.check_exit(hold_secs, pos.return_pct) {
+                    if exit_reason.is_none()
+                        && self.freq_roi.check_exit(hold_secs, pos.return_pct).is_some() {
                             exit_reason = Some(format!("Freqtrade ROI Ladder Hit (+{:.2}%)", pos.return_pct * 100.0));
                         }
-                    }
 
                     // Freqtrade Trailing Stop Loss Engine
                     if exit_reason.is_none() {
@@ -396,11 +393,10 @@ impl PaperTrader {
                         exit_reason = Some(format!("Emergency Stop Loss ({:.2}%)", pos.return_pct * 100.0));
                     }
 
-                    if exit_reason.is_none() && hold_secs >= MIN_HOLD_DURATION_SECS && !pos.breakeven_locked {
-                        if pos.return_pct <= self.dynamic_sl_pct {
+                    if exit_reason.is_none() && hold_secs >= MIN_HOLD_DURATION_SECS && !pos.breakeven_locked
+                        && pos.return_pct <= self.dynamic_sl_pct {
                             exit_reason = Some(format!("Dynamic SL Cut ({:.2}%)", pos.return_pct * 100.0));
                         }
-                    }
                 }
             }
 

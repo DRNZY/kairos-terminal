@@ -67,14 +67,14 @@ impl OrderBookSequencer {
                 // Check for initial bridging event:
                 // U <= lastUpdateId + 1 AND u >= lastUpdateId + 1
                 if !initial_found {
-                    if *first_update_id <= snapshot_last_u + 1 && *final_update_id >= snapshot_last_u + 1 {
+                    if *first_update_id <= snapshot_last_u + 1 && *final_update_id > snapshot_last_u {
                         initial_found = true;
                         self.last_processed_u = *final_update_id;
                         ready.push(event);
                     }
                 } else {
                     // Subsequent continuous events
-                    if *first_update_id <= self.last_processed_u + 1 && *final_update_id >= self.last_processed_u + 1 {
+                    if *first_update_id <= self.last_processed_u + 1 && *final_update_id > self.last_processed_u {
                         self.last_processed_u = *final_update_id;
                         ready.push(event);
                     } else if *first_update_id > self.last_processed_u + 1 {
@@ -107,7 +107,7 @@ impl OrderBookSequencer {
             }
 
             // Check continuity
-            if *first_update_id <= self.last_processed_u + 1 && *final_update_id >= self.last_processed_u + 1 {
+            if *first_update_id <= self.last_processed_u + 1 && *final_update_id > self.last_processed_u {
                 self.last_processed_u = *final_update_id;
                 Some(event)
             } else if *first_update_id > self.last_processed_u + 1 {

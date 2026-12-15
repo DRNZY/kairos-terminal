@@ -224,8 +224,8 @@ impl BinanceIngestor {
             for i in 1..=100 {
                 let p_bid = base_p.saturating_sub(i * step);
                 let p_ask = base_p.saturating_add(i * step);
-                let q_bid = (10_000 + (i * 1234) % 80_000) as u64;
-                let q_ask = (10_000 + (i * 1543) % 80_000) as u64;
+                let q_bid = 10_000 + (i * 1234) % 80_000;
+                let q_ask = 10_000 + (i * 1543) % 80_000;
                 bids.push((p_bid, q_bid));
                 asks.push((p_ask, q_ask));
             }
@@ -257,8 +257,8 @@ impl BinanceIngestor {
                 for i in 1..=10 {
                     let p_bid = mid.saturating_sub(i * step);
                     let p_ask = mid.saturating_add(i * step);
-                    let q_bid = (10_000 + ((ts + i as u64 * 37) % 50_000)) as u64;
-                    let q_ask = (10_000 + ((ts + i as u64 * 53) % 50_000)) as u64;
+                    let q_bid = 10_000 + ((ts + i * 37) % 50_000);
+                    let q_ask = 10_000 + ((ts + i * 53) % 50_000);
                     delta_bids.push((p_bid, q_bid));
                     delta_asks.push((p_ask, q_ask));
                 }
@@ -272,11 +272,11 @@ impl BinanceIngestor {
                     timestamp: ts,
                 }).await;
 
-                if ts % 3 == 0 {
+                if ts.is_multiple_of(3) {
                     trade_id += 1;
-                    let is_sell = ts % 2 == 0;
+                    let is_sell = ts.is_multiple_of(2);
                     let trade_p = if is_sell { mid.saturating_sub(step) } else { mid.saturating_add(step) };
-                    let trade_q = (10_000 + (ts % 20_000)) as u64;
+                    let trade_q = 10_000 + (ts % 20_000);
                     let _ = self.event_tx.send(MarketEvent::Trade {
                         symbol: sym.to_string(),
                         trade: TradeEvent {
