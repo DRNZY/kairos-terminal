@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kairos — Transparent Track Record</title>
+<style>
+  body { font-family: ui-monospace, Menlo, monospace; background:#080809; color:#e4e4e7; margin:0 auto; max-width:880px; padding:32px 20px 64px; line-height:1.55; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:15px; margin:36px 0 8px; color:#f4f4f5; }
+  .sub { color:#a1a1aa; font-size:13px; } .warn { color:#f87171; } .ok { color:#4ade80; }
+  table { border-collapse:collapse; width:100%; font-size:13px; margin:8px 0 16px; }
+  th,td { border-bottom:1px solid #27272a; padding:6px 8px; text-align:right; }
+  th:first-child,td:first-child { text-align:left; }
+  code { background:#18181b; padding:1px 5px; border-radius:4px; }
+  .small { font-size:12px; color:#a1a1aa; }
+</style></head><body>
+<h1>Kairos — transparent track record</h1>
+<p class="sub">Rust order-flow paper-trading engine (Binance spot L2). Published raw, including losses.
+Generated 2026-12-15 from the engine's own ledger.</p>
+
+<h2>Live ledger — paper trades (the record, unfiltered)</h2>
+<table>
+<tr><th>Run</th><th>Trades</th><th>Net $</th><th>Fees $</th><th>Profit factor</th><th>Win %</th><th>Expectancy $/trade</th></tr>
+<tr><td>Previous run (to 2026-11-20)</td><td>163</td><td>-2.44</td><td>3.63</td><td>0.79</td><td>71.8</td><td>-0.0150</td></tr>
+<tr><td>Current run (from 2026-12-05, $100 baseline)</td><td>90</td><td>-7.92</td><td>1.75</td><td>0.33</td><td>43.3</td><td>-0.0880</td></tr>
+<tr><td><b>Combined</b></td><td><b>253</b></td><td><b>-10.36</b></td><td><b>5.38</b></td><td><b>0.56</b></td><td><b>61.7</b></td><td><b>-0.0409</b></td></tr>
+</table>
+<p class="small">Diagnosis published with the numbers: payoff inverted (avg win $0.10 vs avg loss $0.23),
+fees $5.39 combined flipped the previous run's gross profit negative, SOL/DOGE entries toxic.
+Fixes deployed 2026-12-15 (fee gate, BTC/ETH only, ATR-scaled stops, escalating governor, news breaker).
+Forward journal accumulating from that date — this page regenerates from it.</p>
+
+<h2>Blind simulation — 90 days, same window for every model</h2>
+<p class="sub">2026-09-16 → 2026-12-15, 1-minute bars, parameters fixed ex ante, no lookahead, no tuning on the window.
+OFI proxied by taker-flow (no public L2 history exists).</p>
+<table>
+<tr><th>Model</th><th>Trades</th><th>Net $</th><th>PF</th><th>Expectancy $</th><th>Fees $</th><th>MaxDD</th></tr>
+<tr><td>OLD_GEN</td><td>80</td><td>-7.27</td><td>0.37</td><td>-0.0909</td><td>1.62</td><td>-8.1%</td></tr>
+<tr><td>NEW_GEN</td><td>1362</td><td>-34.80</td><td>0.68</td><td>-0.0255</td><td>23.08</td><td>-35.7%</td></tr>
+<tr><td>NEW2</td><td>319</td><td>-9.08</td><td>0.67</td><td>-0.0285</td><td>7.00</td><td>-9.5%</td></tr>
+<tr><td>NEW3</td><td>145</td><td>-6.55</td><td>0.56</td><td>-0.0452</td><td>3.28</td><td>-6.8%</td></tr>
+<tr><td>EXTERNAL_EMA</td><td>117</td><td>-12.11</td><td>0.73</td><td>-0.1035</td><td>2.75</td><td>-17.5%</td></tr>
+</table>
+
+<h2>How to read this</h2>
+<p>Paper results are <b>not</b> live results: execution drag (latency, queue misses, slippage) taxes expectancy by roughly
+20–40% per trade in live trading. Nothing here is financial advice or a promise of returns.
+The engine does not place real orders. Full trade-by-trade ledger available on request / in the data file.</p>
+<p class="small">Built in Rust. Runs on a Raspberry Pi Zero 2 W. Strategy: smoothed order-flow imbalance with
+post-only maker entries, fee-aware gating, ATR-scaled stops, drawdown governor, and a defensive news circuit breaker.</p>
+</body></html>
