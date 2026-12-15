@@ -29,6 +29,8 @@ pub struct Position {
     pub entry_maker: bool,
     #[serde(default)]
     pub stop_price: Option<f64>,
+    #[serde(default)]
+    pub sl_pct_at_entry: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

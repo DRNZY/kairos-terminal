@@ -29,7 +29,7 @@ pub const REENTRY_COOLDOWN_SECS: u64 = 180;
 pub const PAIR_COOLDOWN_MS: u64 = 20 * 60 * 1000; // 20m after 2 consecutive stop-outs
 pub const VALIDATION_TARGET_TRADES: usize = 200;
 pub const MAX_CONCURRENT_POSITIONS: usize = 2;
-pub const MAX_HOLD_MS: u64 = 4 * 60 * 60 * 1000; // 4h time-stop: no-progress positions exit
+pub const MAX_HOLD_MS: u64 = 90 * 60 * 1000; // 90m time-stop
 pub const DRAWDOWN_HALT_PCT: f64 = 0.03; // halt entries 3% below peak equity
 pub const DRAWDOWN_HALT_MS: u64 = 24 * 60 * 60 * 1000;
 pub const ADMITTED_SYMBOLS: [&str; 2] = ["BTCUSDT", "ETHUSDT"];
@@ -44,10 +44,44 @@ pub fn symbol_admitted(symbol: &str) -> bool {
 /// Fee gate: expected move (ATR fraction) must cover 3x round-trip fees plus
 /// spread, and clear a 0.15% minimum range. Replaces the old atr >= 1.2% gate
 /// that starved entries for days at a time.
+pub const FEE_GATE_MULT: f64 = 4.0;
+pub const FEE_GATE_ATR_MIN: f64 = 0.0020;
+pub const SIGNAL_PERSIST_MS: u64 = 30_000;
+pub const NO_PROGRESS_MS: u64 = 45 * 60 * 1000;
+
 pub fn fee_gate_ok(atr_frac: f64, spread_bps: f64) -> bool {
     let expected_bps = atr_frac * 10_000.0;
     let cost_bps = (MAKER_FEE_RATE + TAKER_FEE_RATE) * 10_000.0 + spread_bps;
-    atr_frac >= 0.0015 && expected_bps >= 3.0 * cost_bps
+    atr_frac >= FEE_GATE_ATR_MIN && expected_bps >= FEE_GATE_MULT * cost_bps
+}
+
+/// ATR-scaled initial stop: 2x the 15m range fraction, clamped to [0.4%, 1.2%].
+/// Unknown volatility falls back to the legacy fixed 0.6% stop.
+pub fn atr_scaled_sl_pct(atr_frac: f64) -> f64 {
+    if atr_frac <= 0.0 {
+        return 0.0060;
+    }
+    (2.0 * atr_frac).clamp(0.0040, 0.0120)
+}
+
+/// Escalating governor halt: 24h, then 72h, then 30 days (from 3rd strike
+/// until strikes reset on recovery to the pre-halt peak).
+pub fn escalation_halt_ms(strikes: u32) -> u64 {
+    match strikes {
+        0 | 1 => 24 * 60 * 60 * 1000,
+        2 => 72 * 60 * 60 * 1000,
+        _ => 30 * 24 * 60 * 60 * 1000,
+    }
+}
+
+/// Signal persistence: returns the tracked start once a signal has been
+/// seen; elapsed time is judged by the caller (see signal_since_elapsed).
+pub fn signal_persisted(since_ms: Option<u64>, _now: u64, _required_ms: u64) -> Option<u64> {
+    since_ms
+}
+
+pub fn signal_since_elapsed(since_ms: Option<u64>, now: u64) -> Option<u64> {
+    since_ms.map(|s| now.saturating_sub(s))
 }
 
 /// Exit fee split: take-profits execute maker (post-only at target), protective
@@ -144,6 +178,7 @@ struct PendingEntry {
     created_at: u64,
     expires_at: u64,
     trigger_ofi: f64,
+    sl_pct: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +205,10 @@ pub struct PersistentState {
     pub pair_cooldown_until: HashMap<String, u64>,
     #[serde(default)]
     pub halted_until: u64,
+    #[serde(default)]
+    pub halt_strikes: u32,
+    #[serde(default)]
+    pub strike_peak: f64,
 }
 
 pub struct PaperTrader {
@@ -178,7 +217,7 @@ pub struct PaperTrader {
     pub positions: HashMap<String, Position>,
     pub closed_trades: VecDeque<ClosedTrade>,
     pub total_realized_pnl: f64,
-    signal_trackers: HashMap<String, (u32, u32)>,
+    signal_trackers: HashMap<String, (Option<u64>, Option<u64>)>,
     last_exit_time: HashMap<String, u64>,
     pub last_trade_ts: u64,
 
@@ -199,6 +238,8 @@ pub struct PaperTrader {
     pair_stopouts: HashMap<String, u32>,
     pair_cooldown_until: HashMap<String, u64>,
     halted_until: u64,
+    halt_strikes: u32,
+    strike_peak: f64,
     external_halt: bool,
     blocked_symbols: HashSet<String>,
 }
@@ -226,7 +267,7 @@ impl Default for PaperTrader {
             adaptive_regime: "HIGH_ALPHA_CONVICTION".to_string(),
             dynamic_tp_pct: 0.0180,
             dynamic_sl_pct: -0.0060,
-            dynamic_ofi_threshold: 0.32,
+            dynamic_ofi_threshold: 0.40,
             compounding_multiplier: 1.0,
             asset_weights: default_weights,
             total_wins: 0,
@@ -238,6 +279,8 @@ impl Default for PaperTrader {
             journal: TradeJournal::new(JOURNAL_FILE_PATH),
             external_halt: false,
             blocked_symbols: HashSet::new(),
+            halt_strikes: 0,
+            strike_peak: 0.0,
             halted_until: 0,
             pair_stopouts: HashMap::new(),
             pair_cooldown_until: HashMap::new(),
@@ -298,7 +341,7 @@ impl PaperTrader {
                         },
                         dynamic_tp_pct: saved.dynamic_tp_pct,
                         dynamic_sl_pct: -0.0060,
-                        dynamic_ofi_threshold: saved.dynamic_ofi_threshold.max(0.32),
+                        dynamic_ofi_threshold: saved.dynamic_ofi_threshold.max(0.40),
                         compounding_multiplier: 1.0,
                         asset_weights: weights,
                         total_wins: saved.total_wins,
@@ -310,6 +353,8 @@ impl PaperTrader {
                         journal: TradeJournal::new(JOURNAL_FILE_PATH),
                         external_halt: false,
                         blocked_symbols: HashSet::new(),
+                        halt_strikes: saved.halt_strikes,
+                        strike_peak: saved.strike_peak,
                         halted_until: saved.halted_until,
                         pair_stopouts: saved.pair_stopouts,
                         pair_cooldown_until: saved.pair_cooldown_until,
@@ -349,6 +394,8 @@ impl PaperTrader {
             pair_stopouts: self.pair_stopouts.clone(),
             pair_cooldown_until: self.pair_cooldown_until.clone(),
             halted_until: self.halted_until,
+            halt_strikes: self.halt_strikes,
+            strike_peak: self.strike_peak,
         }
     }
 
@@ -378,7 +425,7 @@ impl PaperTrader {
         self.adaptive_regime = "HIGH_ALPHA_CONVICTION".to_string();
         self.dynamic_tp_pct = 0.0180;
         self.dynamic_sl_pct = -0.0060;
-        self.dynamic_ofi_threshold = 0.32;
+        self.dynamic_ofi_threshold = 0.40;
         self.compounding_multiplier = 1.0;
         for v in self.asset_weights.values_mut() {
             *v = 1.0;
@@ -389,6 +436,8 @@ impl PaperTrader {
         self.pair_stopouts.clear();
         self.pair_cooldown_until.clear();
         self.halted_until = 0;
+        self.halt_strikes = 0;
+        self.strike_peak = 0.0;
         self.freq_protections = FreqtradeProtections::default();
         self.save_state();
         info!("🔄 SESSION RESET: clean $100.00 baseline, 200-trade validation lock engaged.");
@@ -404,14 +453,14 @@ impl PaperTrader {
 
     pub fn regime_base_ofi(&self) -> f64 {
         match self.adaptive_regime.as_str() {
-            "DEFENSIVE_SURVIVAL" => 0.38,
-            _ => 0.32,
+            "DEFENSIVE_SURVIVAL" => 0.45,
+            _ => 0.40,
         }
     }
 
     /// Hard floor: the flow hurdle never drops below 0.32, even after long idle periods.
     pub fn check_dry_spell_decay(&mut self, _now: u64) {
-        self.dynamic_ofi_threshold = self.regime_base_ofi().max(0.32);
+        self.dynamic_ofi_threshold = self.regime_base_ofi().max(0.40);
     }
 
     fn be_stop_price(&self, pos: &Position) -> f64 {
@@ -525,6 +574,7 @@ impl PaperTrader {
                     pending.target_usd,
                     pending.limit_price,
                     pending.trigger_ofi,
+                    pending.sl_pct,
                     now,
                 );
             }
@@ -557,6 +607,16 @@ impl PaperTrader {
                     Side::Ask => (pos.entry_price - mid) / pos.entry_price,
                 };
 
+                let pos_sl = if pos.sl_pct_at_entry > 0.0 {
+                    pos.sl_pct_at_entry
+                } else {
+                    0.0060
+                };
+                let be_trig_eff = 0.75 * pos_sl;
+                let partial_eff = 1.5 * pos_sl;
+                let trail_eff = 0.67 * pos_sl;
+                let tp_eff = 3.0 * pos_sl;
+
                 let be_stop = match pos.side {
                     Side::Bid => pos.entry_price * (1.0 + BREAKEVEN_STOP_PCT),
                     Side::Ask => pos.entry_price * (1.0 - BREAKEVEN_STOP_PCT),
@@ -568,6 +628,18 @@ impl PaperTrader {
 
                 if now.saturating_sub(pos.entry_time) > MAX_HOLD_MS {
                     exit_decision = Some(("TIME_STOP".to_string(), false));
+                }
+                // No-progress: aged 45m without reaching half the BE trigger.
+                if exit_decision.is_none()
+                    && now.saturating_sub(pos.entry_time) > NO_PROGRESS_MS
+                {
+                    let peak_ret = match pos.side {
+                        Side::Bid => (pos.peak_price - pos.entry_price) / pos.entry_price,
+                        Side::Ask => (pos.entry_price - pos.peak_price) / pos.entry_price,
+                    };
+                    if peak_ret < 0.5 * be_trig_eff {
+                        exit_decision = Some(("TIME_STOP".to_string(), false));
+                    }
                 }
 
                 match pos.side {
@@ -583,19 +655,19 @@ impl PaperTrader {
                         }
 
                         // Stage 1: +0.60% -> move stop from -0.60% to +0.12%
-                        if exit_decision.is_none() && !pos.breakeven_locked && pos.return_pct >= BREAKEVEN_TRIGGER_PCT {
+                        if exit_decision.is_none() && !pos.breakeven_locked && pos.return_pct >= be_trig_eff {
                             pos.breakeven_locked = true;
                             pos.ratchet_level = 1;
                             pos.stop_price = Some(be_stop);
                             pos.trailing_stop_price = Some(be_stop);
                             info!(
-                                "🛡️ BREAK-EVEN LOCK: {} LONG at ${:.4} (trigger +0.60%, SL now +0.12%)",
+                                "🛡️ BREAK-EVEN LOCK: {} LONG at ${:.4} (BE lock engaged)",
                                 symbol, be_stop
                             );
                         }
 
                         // Stage 2: +0.90% -> close 50% if exchange filters permit
-                        if exit_decision.is_none() && !pos.partial_exited && pos.return_pct >= PARTIAL_TP_TRIGGER_PCT {
+                        if exit_decision.is_none() && !pos.partial_exited && pos.return_pct >= partial_eff {
                             if let Some(close_qty) = filters.split_quantity(pos.quantity, mid, PARTIAL_TP_FRACTION) {
                                 pos.partial_exited = true;
                                 pos.breakeven_locked = true;
@@ -619,7 +691,7 @@ impl PaperTrader {
 
                         // Stage 3: Runner trailing stop activates AFTER partial exit to protect profits without choking early moves
                         if exit_decision.is_none() && pos.partial_exited {
-                            let trail = pos.peak_price * (1.0 - TRAILING_DELTA_PCT);
+                            let trail = pos.peak_price * (1.0 - trail_eff);
                             let new_stop = pos.stop_price.unwrap_or(be_stop).max(trail);
                             pos.stop_price = Some(new_stop);
                             pos.trailing_stop_price = Some(new_stop);
@@ -638,18 +710,18 @@ impl PaperTrader {
                             ));
                         }
 
-                        if exit_decision.is_none() && !pos.breakeven_locked && pos.return_pct >= BREAKEVEN_TRIGGER_PCT {
+                        if exit_decision.is_none() && !pos.breakeven_locked && pos.return_pct >= be_trig_eff {
                             pos.breakeven_locked = true;
                             pos.ratchet_level = 1;
                             pos.stop_price = Some(be_stop);
                             pos.trailing_stop_price = Some(be_stop);
                             info!(
-                                "🛡️ BREAK-EVEN LOCK: {} SHORT at ${:.4} (trigger +0.60%, SL now +0.12%)",
+                                "🛡️ BREAK-EVEN LOCK: {} SHORT at ${:.4} (BE lock engaged)",
                                 symbol, be_stop
                             );
                         }
 
-                        if exit_decision.is_none() && !pos.partial_exited && pos.return_pct >= PARTIAL_TP_TRIGGER_PCT {
+                        if exit_decision.is_none() && !pos.partial_exited && pos.return_pct >= partial_eff {
                             if let Some(close_qty) = filters.split_quantity(pos.quantity, mid, PARTIAL_TP_FRACTION) {
                                 pos.partial_exited = true;
                                 pos.breakeven_locked = true;
@@ -673,7 +745,7 @@ impl PaperTrader {
 
                         // Stage 3: Runner trailing stop activates AFTER partial exit for SHORT runner
                         if exit_decision.is_none() && pos.partial_exited {
-                            let trail = pos.peak_price * (1.0 + TRAILING_DELTA_PCT);
+                            let trail = pos.peak_price * (1.0 + trail_eff);
                             let new_stop = pos.stop_price.unwrap_or(be_stop).min(trail);
                             pos.stop_price = Some(new_stop);
                             pos.trailing_stop_price = Some(new_stop);
@@ -685,7 +757,7 @@ impl PaperTrader {
                 }
 
                 // Full runner target: +1.80% baseline / +2.50% expansion.
-                if exit_decision.is_none() && pos.return_pct >= tp_pct {
+                if exit_decision.is_none() && pos.return_pct >= tp_eff {
                     exit_decision = Some(("TP_HIT".to_string(), false));
                 }
 
@@ -723,6 +795,11 @@ impl PaperTrader {
         if !symbol_admitted(symbol) {
             return None;
         }
+        if self.halt_strikes > 0 && self.strike_peak > 0.0 && self.total_equity() >= self.strike_peak {
+            self.halt_strikes = 0;
+            self.strike_peak = 0.0;
+            self.save_state();
+        }
         match governor_action(self.total_equity(), self.peak_equity, self.halted_until, now) {
             GovernorAction::Rebased => {
                 self.halted_until = 0;
@@ -735,11 +812,16 @@ impl PaperTrader {
             }
             GovernorAction::Blocked => {
                 if self.halted_until == 0 {
-                    self.halted_until = now + DRAWDOWN_HALT_MS;
+                    self.halt_strikes += 1;
+                    self.strike_peak = self.peak_equity;
+                    let dur = escalation_halt_ms(self.halt_strikes);
+                    self.halted_until = now + dur;
                     info!(
-                        "🛑 DRAWDOWN GOVERNOR: equity ${:.2} >3% below peak ${:.2}; entries halted 24h",
+                        "🛑 DRAWDOWN GOVERNOR: equity ${:.2} >3% below peak ${:.2}; strike {} halt {}h",
                         self.total_equity(),
-                        self.peak_equity
+                        self.peak_equity,
+                        self.halt_strikes,
+                        dur / 3_600_000
                     );
                     self.save_state();
                 }
@@ -770,17 +852,17 @@ impl PaperTrader {
 
         let volatility_ok = fee_gate_ok(metrics.atr_15m.unwrap_or(0.0), spread_bps);
         let long_trend = if let Some(vwap) = metrics.vwap_1h {
-            mid > vwap
+            mid > vwap * 1.001
         } else {
             metrics.ema_20_15m.unwrap_or(mid) > metrics.ema_50_15m.unwrap_or(mid)
         };
         let short_trend = if let Some(vwap) = metrics.vwap_1h {
-            mid < vwap
+            mid < vwap * 0.999
         } else {
             metrics.ema_20_15m.unwrap_or(mid) < metrics.ema_50_15m.unwrap_or(mid)
         };
 
-        let thresh = self.dynamic_ofi_threshold.max(0.32);
+        let thresh = self.dynamic_ofi_threshold.max(0.40);
         let micro_skew = metrics.micro_price.map(|m| m - mid).unwrap_or(0.0);
 
         let five_sec_ago = now.saturating_sub(5000);
@@ -818,24 +900,34 @@ impl PaperTrader {
             && micro_skew <= 0.0
             && cvd_ratio <= 0.05;
 
-        let tracker = self.signal_trackers.entry(symbol.to_string()).or_insert((0, 0));
+        let tracker = self.signal_trackers.entry(symbol.to_string()).or_insert((None, None));
         if is_bullish {
-            tracker.0 += 1;
-            tracker.1 = 0;
-            if tracker.0 >= 4 {
-                tracker.0 = 0;
-                return self.place_pending_entry(symbol, Side::Bid, metrics, now);
+            tracker.1 = None;
+            match signal_persisted(tracker.0, now, SIGNAL_PERSIST_MS) {
+                None => tracker.0 = Some(now),
+                Some(start) => {
+                    if signal_since_elapsed(Some(start), now).unwrap_or(0) >= SIGNAL_PERSIST_MS {
+                        tracker.0 = None;
+                        return self.place_pending_entry(symbol, Side::Bid, metrics, now);
+                    }
+                    tracker.0 = Some(start);
+                }
             }
         } else if is_bearish {
-            tracker.1 += 1;
-            tracker.0 = 0;
-            if tracker.1 >= 4 {
-                tracker.1 = 0;
-                return self.place_pending_entry(symbol, Side::Ask, metrics, now);
+            tracker.0 = None;
+            match signal_persisted(tracker.1, now, SIGNAL_PERSIST_MS) {
+                None => tracker.1 = Some(now),
+                Some(start) => {
+                    if signal_since_elapsed(Some(start), now).unwrap_or(0) >= SIGNAL_PERSIST_MS {
+                        tracker.1 = None;
+                        return self.place_pending_entry(symbol, Side::Ask, metrics, now);
+                    }
+                    tracker.1 = Some(start);
+                }
             }
         } else {
-            tracker.0 = tracker.0.saturating_sub(1);
-            tracker.1 = tracker.1.saturating_sub(1);
+            tracker.0 = None;
+            tracker.1 = None;
         }
 
         None
@@ -884,6 +976,7 @@ impl PaperTrader {
             created_at: now,
             expires_at: now + POST_ONLY_TIMEOUT_MS,
             trigger_ofi: metrics.ofi_slow,
+            sl_pct: atr_scaled_sl_pct(metrics.atr_15m.unwrap_or(0.0)),
         };
         self.pending_entries.insert(symbol.to_string(), pending);
 
@@ -905,6 +998,7 @@ impl PaperTrader {
         target_usd: f64,
         limit_price: f64,
         ofi: f64,
+        sl_pct: f64,
         now: u64,
     ) -> Option<PaperTradeAlert> {
         let filters = self
@@ -925,8 +1019,8 @@ impl PaperTrader {
         self.available_cash -= cost_basis + entry_fee;
 
         let stop_price = match side {
-            Side::Bid => limit_price * (1.0 + self.dynamic_sl_pct),
-            Side::Ask => limit_price * (1.0 - self.dynamic_sl_pct),
+            Side::Bid => limit_price * (1.0 - sl_pct),
+            Side::Ask => limit_price * (1.0 + sl_pct),
         };
 
         let pos = Position {
@@ -948,6 +1042,7 @@ impl PaperTrader {
             initial_quantity: qty,
             partial_exited: false,
             entry_maker: true,
+            sl_pct_at_entry: sl_pct,
             stop_price: Some(stop_price),
         };
 
@@ -1281,7 +1376,7 @@ impl PaperTrader {
         if win_rate >= 0.55 && profit_factor >= 1.25 {
             self.adaptive_regime = "HIGH_ALPHA_CONVICTION".to_string();
             self.dynamic_tp_pct = 0.0250;
-            self.dynamic_ofi_threshold = 0.32;
+            self.dynamic_ofi_threshold = 0.40;
         } else if win_rate < 0.35 && sample_size >= 8 {
             self.adaptive_regime = "DEFENSIVE_SURVIVAL".to_string();
             self.dynamic_tp_pct = 0.0120;
@@ -1289,7 +1384,7 @@ impl PaperTrader {
         } else {
             self.adaptive_regime = "HIGH_ALPHA_CONVICTION".to_string();
             self.dynamic_tp_pct = 0.0180;
-            self.dynamic_ofi_threshold = 0.32;
+            self.dynamic_ofi_threshold = 0.40;
         }
 
         info!(
@@ -1545,14 +1640,39 @@ mod bleed_fix_tests {
 
     #[test]
     fn fee_gate_rejects_thin_edge() {
-        // 10bps ATR vs 8bps costs (7bps fees + 1bp spread): 10 < 3*8 -> reject
-        assert!(!fee_gate_ok(0.0010, 1.0));
-        // 20bps ATR vs 24bps hurdle -> reject
-        assert!(!fee_gate_ok(0.0020, 1.0));
-        // 30bps ATR vs 24bps hurdle -> accept
-        assert!(fee_gate_ok(0.0030, 1.0));
-        // missing ATR (0.0) -> reject
-        assert!(!fee_gate_ok(0.0, 1.0));
+        // Gate v2: ATR >= 0.20% AND expected >= 4x (7bps fees + spread).
+        assert!(!fee_gate_ok(0.0010, 1.0)); // below ATR floor
+        assert!(!fee_gate_ok(0.0020, 1.0)); // 20bps < 4*8=32bps hurdle
+        assert!(!fee_gate_ok(0.0030, 1.0)); // 30bps < 32bps hurdle
+        assert!(fee_gate_ok(0.0040, 1.0)); // 40bps >= 32bps hurdle
+        assert!(!fee_gate_ok(0.0, 1.0)); // missing ATR -> reject
+    }
+
+    #[test]
+    fn atr_scaled_sl_clamps_between_40_and_120_bps() {
+        assert_eq!(atr_scaled_sl_pct(0.0010), 0.004); // 2*10bps=20bps -> floor 40bps
+        assert_eq!(atr_scaled_sl_pct(0.0030), 0.006); // 2*30bps=60bps
+        assert_eq!(atr_scaled_sl_pct(0.0200), 0.012); // 2*200bps -> cap 120bps
+        assert_eq!(atr_scaled_sl_pct(0.0), 0.006); // unknown vol -> legacy default
+    }
+
+    #[test]
+    fn governor_escalation_durations() {
+        assert_eq!(escalation_halt_ms(1), 24 * 60 * 60 * 1000);
+        assert_eq!(escalation_halt_ms(2), 72 * 60 * 60 * 1000);
+        assert_eq!(escalation_halt_ms(3), 30 * 24 * 60 * 60 * 1000);
+        assert_eq!(escalation_halt_ms(9), 30 * 24 * 60 * 60 * 1000);
+    }
+
+    #[test]
+    fn signal_persistence_requires_continuous_window() {
+        // first sighting starts the clock, does not pass
+        assert_eq!(signal_persisted(None, 1_000, 30_000), None);
+        // 10s in: still accumulating (returns start)
+        assert_eq!(signal_persisted(Some(1_000), 11_000, 30_000), Some(1_000));
+        // 30s continuous: passes (returns Some(start) too; caller compares elapsed)
+        assert_eq!(signal_since_elapsed(Some(1_000), 31_000), Some(30_000));
+        assert_eq!(signal_since_elapsed(None, 31_000), None);
     }
 
     #[test]
