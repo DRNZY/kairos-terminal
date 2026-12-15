@@ -2312,7 +2312,6 @@ REGULATION	assets seized by authorities
 REGULATION	avalanche classified as unregistered security
 REGULATION	avalanche faces regulatory ban
 REGULATION	avalanche named in sec lawsuit
-REGULATION	ban
 REGULATION	ban on aave trading proposed
 REGULATION	ban on aptos trading proposed
 REGULATION	ban on arbitrum trading proposed

@@ -101,6 +101,27 @@ fn extract_symbols(text: &str) -> Vec<String> {
     found
 }
 
+/// A corpus that parses to zero patterns (empty file, or every line
+/// unknown/malformed) must be treated as a load failure: publishing a
+/// normal directive from it would silently disarm the breaker.
+fn validate_db(db: &KeywordDb) -> Result<(), String> {
+    if db.is_empty() {
+        return Err("corpus contains zero patterns".to_string());
+    }
+    Ok(())
+}
+
+/// Directive for one poll cycle. A cycle where every feed failed forces a
+/// halt regardless of breaker state: publishing "not halted" from a blind
+/// breaker would silently disarm it (fail-open), which the module contract
+/// forbids.
+fn compute_directive(breaker_halted: bool, cycle_ok: bool, blocked: Vec<String>) -> NewsDirective {
+    NewsDirective {
+        halt_entries: breaker_halted || !cycle_ok,
+        blocked_symbols: blocked,
+    }
+}
+
 fn now_secs() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -120,6 +141,11 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
             return;
         }
     };
+    if let Err(e) = validate_db(&db) {
+        error!("NEWS BREAKER corpus validation failed ({}): {}; entries FAIL-CLOSED halted", corpus_path, e);
+        let _ = tx.send(NewsDirective::fail_closed());
+        return;
+    }
     let stats = db.stats();
     info!(
         "NEWS BREAKER armed: {} patterns from {} ({} unknown lines skipped)",
@@ -147,9 +173,11 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
 
     loop {
         let now = now_secs();
+        let mut cycle_ok = false;
         for feed in DEFAULT_FEEDS {
             match fetch_titles(&client, feed).await {
                 Ok(titles) => {
+                    cycle_ok = true;
                     for title in titles {
                         if !seen.insert(title.clone()) {
                             continue;
@@ -166,10 +194,11 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
 
         breaker.purge_expired(now);
         blocked_mirror.retain(|sym, _| breaker.symbol_blocked(sym, now));
-        let directive = NewsDirective {
-            halt_entries: breaker.entries_halted(now),
-            blocked_symbols: blocked_mirror.keys().cloned().collect(),
-        };
+        let directive = compute_directive(
+            breaker.entries_halted(now),
+            cycle_ok,
+            blocked_mirror.keys().cloned().collect(),
+        );
         if tx.send(directive).is_err() {
             info!("NEWS BREAKER receiver dropped; ingest task ending");
             return;
@@ -280,6 +309,30 @@ mod tests {
         let mut mirror: HashMap<String, i64> = HashMap::new();
         process_headline("Attackers exploit drains bridge vault", &db, &mut breaker, &mut mirror, 1_000);
         assert!(breaker.entries_halted(1_001));
+    }
+
+    #[test]
+    fn zero_pattern_corpus_is_rejected() {
+        let empty = KeywordDb::from_str("");
+        assert!(validate_db(&empty).is_err());
+        let ok = KeywordDb::from_str("MACRO\tcpi release\n");
+        assert!(validate_db(&ok).is_ok());
+    }
+
+    #[test]
+    fn failed_poll_cycle_forces_halt() {
+        assert!(compute_directive(false, false, vec![]).halt_entries);
+        assert!(!compute_directive(false, true, vec![]).halt_entries);
+        assert!(compute_directive(true, true, vec![]).halt_entries);
+    }
+
+    #[test]
+    fn shipped_corpus_has_no_bare_ban() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/news-corpus/keywords.txt");
+        let text = std::fs::read_to_string(path).expect("corpus file must exist in repo");
+        assert!(text.len() >= 1_048_576, "corpus shrank below 1MiB: {}", text.len());
+        assert!(!text.lines().any(|l| l == "REGULATION\tban"),
+            "bare 'ban' substring-matches bank/banking/banner -> spurious 4h halts");
     }
 
     #[test]
