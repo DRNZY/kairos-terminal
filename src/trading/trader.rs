@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use serde::{Deserialize, Serialize};
@@ -169,6 +169,8 @@ pub struct PaperTrader {
     pair_stopouts: HashMap<String, u32>,
     pair_cooldown_until: HashMap<String, u64>,
     halted_until: u64,
+    external_halt: bool,
+    blocked_symbols: HashSet<String>,
 }
 
 impl Default for PaperTrader {
@@ -204,6 +206,8 @@ impl Default for PaperTrader {
             filters,
             pending_entries: HashMap::new(),
             journal: TradeJournal::new(JOURNAL_FILE_PATH),
+            external_halt: false,
+            blocked_symbols: HashSet::new(),
             halted_until: 0,
             pair_stopouts: HashMap::new(),
             pair_cooldown_until: HashMap::new(),
@@ -274,6 +278,8 @@ impl PaperTrader {
                         filters,
                         pending_entries: HashMap::new(),
                         journal: TradeJournal::new(JOURNAL_FILE_PATH),
+                        external_halt: false,
+                        blocked_symbols: HashSet::new(),
                         halted_until: saved.halted_until,
                         pair_stopouts: saved.pair_stopouts,
                         pair_cooldown_until: saved.pair_cooldown_until,
@@ -690,6 +696,9 @@ impl PaperTrader {
         if now < self.halted_until {
             return None;
         }
+        if self.entry_blocked_externally(symbol) {
+            return None;
+        }
         if drawdown_halted(self.total_equity(), self.peak_equity) {
             self.halted_until = now + DRAWDOWN_HALT_MS;
             info!(
@@ -937,6 +946,25 @@ impl PaperTrader {
             order_type: "POST_ONLY".to_string(),
             maker_vs_taker: "MAKER".to_string(),
         })
+    }
+
+    /// External circuit-breaker input (news module, ops kill-switch). Main
+    /// refreshes this every tick from the breaker state; entries check it in
+    /// update(). Never affects managing already-open positions.
+    pub fn set_external_halt(&mut self, halted: bool) {
+        self.external_halt = halted;
+    }
+
+    pub fn set_symbol_blocked(&mut self, symbol: &str, blocked: bool) {
+        if blocked {
+            self.blocked_symbols.insert(symbol.to_string());
+        } else {
+            self.blocked_symbols.remove(symbol);
+        }
+    }
+
+    pub fn entry_blocked_externally(&self, symbol: &str) -> bool {
+        self.external_halt || self.blocked_symbols.contains(symbol)
     }
 
     fn journal_append(&self, event: &serde_json::Value) {
@@ -1514,5 +1542,31 @@ mod bleed_fix_tests {
     fn breakeven_stop_covers_roundtrip_fees_twice() {
         let roundtrip = MAKER_FEE_RATE + TAKER_FEE_RATE;
         assert!(BREAKEVEN_STOP_PCT > 2.0 * roundtrip);
+    }
+}
+
+#[cfg(test)]
+mod news_gate_tests {
+    use super::*;
+
+    #[test]
+    fn external_halt_blocks_all_symbols() {
+        let mut t = PaperTrader::default();
+        assert!(!t.entry_blocked_externally("BTCUSDT"));
+        t.set_external_halt(true);
+        assert!(t.entry_blocked_externally("BTCUSDT"));
+        assert!(t.entry_blocked_externally("ETHUSDT"));
+        t.set_external_halt(false);
+        assert!(!t.entry_blocked_externally("BTCUSDT"));
+    }
+
+    #[test]
+    fn symbol_block_is_per_symbol() {
+        let mut t = PaperTrader::default();
+        t.set_symbol_blocked("ETHUSDT", true);
+        assert!(t.entry_blocked_externally("ETHUSDT"));
+        assert!(!t.entry_blocked_externally("BTCUSDT"));
+        t.set_symbol_blocked("ETHUSDT", false);
+        assert!(!t.entry_blocked_externally("ETHUSDT"));
     }
 }
