@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use super::orderbook::OrderBook;
-use super::types::qty_to_f64;
+use super::types::{qty_to_f64, Side};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderBookMetrics {
@@ -173,5 +173,58 @@ impl MetricsCalculator {
             total_ask_levels: total_asks,
             timestamp,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::types::{PRICE_SCALE, QTY_SCALE};
+
+    fn book_with(bid_price: f64, bid_qty: f64, ask_price: f64, ask_qty: f64) -> OrderBook {
+        let mut book = OrderBook::new("TESTUSDT");
+        if bid_price > 0.0 {
+            book.apply_l2_update(Side::Bid, (bid_price * PRICE_SCALE as f64) as u64, (bid_qty * QTY_SCALE as f64) as u64, 1);
+        }
+        if ask_price > 0.0 {
+            book.apply_l2_update(Side::Ask, (ask_price * PRICE_SCALE as f64) as u64, (ask_qty * QTY_SCALE as f64) as u64, 1);
+        }
+        book
+    }
+
+    #[test]
+    fn empty_book_is_neutral() {
+        let mut book = OrderBook::new("TESTUSDT");
+        let mut calc = MetricsCalculator::new();
+        let m = calc.compute(&mut book, 42);
+        assert!(m.mid_price.is_none());
+        assert!(m.spread.is_none());
+        assert!((m.depth_imbalance_ratio - 0.5).abs() < f64::EPSILON);
+        assert_eq!(m.timestamp, 42);
+    }
+
+    #[test]
+    fn one_sided_book_has_no_spread() {
+        let mut book = book_with(100.0, 1.0, 0.0, 0.0);
+        let mut calc = MetricsCalculator::new();
+        let m = calc.compute(&mut book, 1);
+        assert!(m.best_bid.is_some());
+        assert!(m.best_ask.is_none());
+        assert!(m.mid_price.is_none());
+        assert!(m.spread_bps.is_none());
+    }
+
+    #[test]
+    fn micro_price_and_spread_bps_match_hand_calculation() {
+        // bid 100.00 x 3.0, ask 100.10 x 1.0
+        // micro = (3*100.10 + 1*100.00)/4 = 100.075; spread_bps = 0.10/100.05*1e4
+        let mut book = book_with(100.0, 3.0, 100.10, 1.0);
+        let mut calc = MetricsCalculator::new();
+        let m = calc.compute(&mut book, 1);
+        assert!((m.mid_price.unwrap() - 100.05).abs() < 1e-9);
+        assert!((m.micro_price.unwrap() - 100.075).abs() < 1e-9);
+        assert!((m.spread.unwrap() - 0.10).abs() < 1e-9);
+        assert!((m.spread_bps.unwrap() - 9.995002498750623).abs() < 1e-6);
+        assert!((m.depth_imbalance_ratio - 0.75).abs() < 1e-9);
     }
 }
