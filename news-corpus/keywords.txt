@@ -2724,7 +2724,6 @@ REGULATION	cfpb warns microstrategy
 REGULATION	cfpb warns near
 REGULATION	cfpb warns robinhood
 REGULATION	cfpb warns visa
-REGULATION	cftc bans
 REGULATION	cftc bans ada
 REGULATION	cftc bans binance
 REGULATION	cftc bans bitfinex
@@ -2748,7 +2747,6 @@ REGULATION	cftc bans near
 REGULATION	cftc bans robinhood
 REGULATION	cftc bans visa
 REGULATION	cftc chair warns
-REGULATION	cftc charges
 REGULATION	cftc charges ada
 REGULATION	cftc charges binance
 REGULATION	cftc charges bitfinex
@@ -2865,7 +2863,6 @@ REGULATION	cftc probes microstrategy
 REGULATION	cftc probes near
 REGULATION	cftc probes robinhood
 REGULATION	cftc probes visa
-REGULATION	cftc sues
 REGULATION	cftc sues ada
 REGULATION	cftc sues binance
 REGULATION	cftc sues bitfinex
@@ -3040,7 +3037,6 @@ REGULATION	dogecoin faces regulatory ban
 REGULATION	dogecoin named in sec lawsuit
 REGULATION	doj alleges money laundering
 REGULATION	doj alleges sanctions evasion
-REGULATION	doj bans
 REGULATION	doj bans ada
 REGULATION	doj bans binance
 REGULATION	doj bans bitfinex
@@ -3063,7 +3059,6 @@ REGULATION	doj bans microstrategy
 REGULATION	doj bans near
 REGULATION	doj bans robinhood
 REGULATION	doj bans visa
-REGULATION	doj charges
 REGULATION	doj charges ada
 REGULATION	doj charges binance
 REGULATION	doj charges bitfinex
@@ -3180,7 +3175,6 @@ REGULATION	doj probes microstrategy
 REGULATION	doj probes near
 REGULATION	doj probes robinhood
 REGULATION	doj probes visa
-REGULATION	doj sues
 REGULATION	doj sues ada
 REGULATION	doj sues binance
 REGULATION	doj sues bitfinex
@@ -3243,8 +3237,6 @@ REGULATION	dydx to pay fine to regulator
 REGULATION	dydx under regulatory probe
 REGULATION	dydx under sec investigation
 REGULATION	dydx unregistered exchange
-REGULATION	enforcement action
-REGULATION	esma bans
 REGULATION	esma bans ada
 REGULATION	esma bans binance
 REGULATION	esma bans bitfinex
@@ -3267,7 +3259,6 @@ REGULATION	esma bans microstrategy
 REGULATION	esma bans near
 REGULATION	esma bans robinhood
 REGULATION	esma bans visa
-REGULATION	esma charges
 REGULATION	esma charges ada
 REGULATION	esma charges binance
 REGULATION	esma charges bitfinex
@@ -3382,7 +3373,6 @@ REGULATION	esma probes microstrategy
 REGULATION	esma probes near
 REGULATION	esma probes robinhood
 REGULATION	esma probes visa
-REGULATION	esma sues
 REGULATION	esma sues ada
 REGULATION	esma sues binance
 REGULATION	esma sues bitfinex
@@ -3651,7 +3641,6 @@ REGULATION	faces proposed ban for stablecoins
 REGULATION	faces proposed ban for staking
 REGULATION	faces proposed ban for token sales
 REGULATION	failure to register
-REGULATION	fca bans
 REGULATION	fca bans ada
 REGULATION	fca bans binance
 REGULATION	fca bans bitfinex
@@ -3674,7 +3663,6 @@ REGULATION	fca bans microstrategy
 REGULATION	fca bans near
 REGULATION	fca bans robinhood
 REGULATION	fca bans visa
-REGULATION	fca charges
 REGULATION	fca charges ada
 REGULATION	fca charges binance
 REGULATION	fca charges bitfinex
@@ -3789,7 +3777,6 @@ REGULATION	fca probes microstrategy
 REGULATION	fca probes near
 REGULATION	fca probes robinhood
 REGULATION	fca probes visa
-REGULATION	fca sues
 REGULATION	fca sues ada
 REGULATION	fca sues binance
 REGULATION	fca sues bitfinex
@@ -4997,7 +4984,6 @@ REGULATION	sec alleges uniswap is security
 REGULATION	sec alleges unregistered offering
 REGULATION	sec alleges xrp is security
 REGULATION	sec approves rule
-REGULATION	sec bans
 REGULATION	sec bans ada
 REGULATION	sec bans binance
 REGULATION	sec bans bitfinex
@@ -5021,7 +5007,6 @@ REGULATION	sec bans near
 REGULATION	sec bans robinhood
 REGULATION	sec bans visa
 REGULATION	sec chair warns
-REGULATION	sec charges
 REGULATION	sec charges ada
 REGULATION	sec charges binance
 REGULATION	sec charges bitfinex
@@ -5116,7 +5101,6 @@ REGULATION	sec investigates near
 REGULATION	sec investigates robinhood
 REGULATION	sec investigates visa
 REGULATION	sec investigation
-REGULATION	sec lawsuit
 REGULATION	sec probes
 REGULATION	sec probes ada
 REGULATION	sec probes binance
@@ -5142,7 +5126,6 @@ REGULATION	sec probes robinhood
 REGULATION	sec probes visa
 REGULATION	sec rejects etf application
 REGULATION	sec subpoena
-REGULATION	sec sues
 REGULATION	sec sues ada
 REGULATION	sec sues binance
 REGULATION	sec sues bitfinex
