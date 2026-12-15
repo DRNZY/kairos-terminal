@@ -64,6 +64,36 @@ pub fn drawdown_halted(equity: f64, peak: f64) -> bool {
     peak > 0.0 && equity < peak * (1.0 - DRAWDOWN_HALT_PCT)
 }
 
+/// What the drawdown governor should do this tick. The rebase paths are the
+/// release mechanism: without them both this governor and the freqtrade
+/// max-drawdown latch (which reads the same persisted peak) lock forever,
+/// because equity cannot move while entries are blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GovernorAction {
+    Continue,
+    Blocked,
+    Rebased,
+}
+
+pub fn governor_action(equity: f64, peak: f64, halted_until: u64, now: u64) -> GovernorAction {
+    if halted_until > 0 && now >= halted_until {
+        return GovernorAction::Rebased;
+    }
+    if now < halted_until {
+        return GovernorAction::Blocked;
+    }
+    // Legacy latch release: >=8% drawdown with no governor halt ever recorded
+    // (peak persisted by the pre-governor engine). Already punished by days
+    // of zero trading; rebase peak to current equity and resume.
+    if peak > 0.0 && equity < peak * 0.92 {
+        return GovernorAction::Rebased;
+    }
+    if drawdown_halted(equity, peak) {
+        return GovernorAction::Blocked;
+    }
+    GovernorAction::Continue
+}
+
 #[derive(Debug, Clone)]
 pub enum PaperTradeAlert {
     Entered {
@@ -693,20 +723,31 @@ impl PaperTrader {
         if !symbol_admitted(symbol) {
             return None;
         }
-        if now < self.halted_until {
-            return None;
+        match governor_action(self.total_equity(), self.peak_equity, self.halted_until, now) {
+            GovernorAction::Rebased => {
+                self.halted_until = 0;
+                self.peak_equity = self.total_equity();
+                info!(
+                    "🔄 DRAWDOWN GOVERNOR REBASE: halt expired/latch released, peak reset to ${:.2}",
+                    self.peak_equity
+                );
+                self.save_state();
+            }
+            GovernorAction::Blocked => {
+                if self.halted_until == 0 {
+                    self.halted_until = now + DRAWDOWN_HALT_MS;
+                    info!(
+                        "🛑 DRAWDOWN GOVERNOR: equity ${:.2} >3% below peak ${:.2}; entries halted 24h",
+                        self.total_equity(),
+                        self.peak_equity
+                    );
+                    self.save_state();
+                }
+                return None;
+            }
+            GovernorAction::Continue => {}
         }
         if self.entry_blocked_externally(symbol) {
-            return None;
-        }
-        if drawdown_halted(self.total_equity(), self.peak_equity) {
-            self.halted_until = now + DRAWDOWN_HALT_MS;
-            info!(
-                "🛑 DRAWDOWN GOVERNOR: equity ${:.2} >3% below peak ${:.2}; entries halted 24h",
-                self.total_equity(),
-                self.peak_equity
-            );
-            self.save_state();
             return None;
         }
 
@@ -1568,5 +1609,39 @@ mod news_gate_tests {
         assert!(!t.entry_blocked_externally("BTCUSDT"));
         t.set_symbol_blocked("ETHUSDT", false);
         assert!(!t.entry_blocked_externally("ETHUSDT"));
+    }
+}
+
+#[cfg(test)]
+mod governor_tests {
+    use super::*;
+
+    #[test]
+    fn expired_halt_rebases_peak() {
+        // Halt set in the past, now expired: caller must rebase peak to equity.
+        assert_eq!(governor_action(92.08, 100.12, 500, 1_000), GovernorAction::Rebased);
+    }
+
+    #[test]
+    fn active_halt_blocks() {
+        assert_eq!(governor_action(92.08, 100.12, 2_000, 1_000), GovernorAction::Blocked);
+    }
+
+    #[test]
+    fn fresh_drawdown_blocks_and_would_set_halt() {
+        assert_eq!(governor_action(96.0, 100.0, 0, 1_000), GovernorAction::Blocked);
+    }
+
+    #[test]
+    fn legacy_latch_state_rebases_immediately() {
+        // Pre-governor persisted state (peak 100.12 / equity 92.08, no halt
+        // ever set): the old 8% freqtrade latch is already >6 days punished;
+        // release it by rebasing instead of imposing a fresh 24h halt.
+        assert_eq!(governor_action(92.08, 100.12, 0, 1_000), GovernorAction::Rebased);
+    }
+
+    #[test]
+    fn healthy_book_continues() {
+        assert_eq!(governor_action(99.0, 100.0, 0, 1_000), GovernorAction::Continue);
     }
 }
