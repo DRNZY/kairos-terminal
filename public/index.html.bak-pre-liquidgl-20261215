@@ -1,0 +1,1348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>OmniHUD — Ecosystem vitals & Kairos trading desk</title>
+  <style>
+    :root {
+      --bg: #080809;
+      --card-bg: #131314;
+      --card-border: rgba(255, 255, 255, 0.08);
+      --surface-2: rgba(255, 255, 255, 0.04);
+      --surface-hover: rgba(255, 255, 255, 0.07);
+      --text: #f4f4f5;
+      --text-muted: #71717a;
+      --text-dim: #52525b;
+      --green-dark: #14532d;
+      --green-mid: #166534;
+      --green-text: #4ade80;
+      --red-dark: #7f1d1d;
+      --red-mid: #991b1b;
+      --red-text: #f87171;
+      --pill-bg: rgba(255, 255, 255, 0.06);
+      --bar-cpu: #d4d4d8;
+      --bar-mem: #52525b;    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px;
+      overflow-x: hidden;
+    }
+
+    .mono {
+      font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Container: strictly centered with ample breathing room */
+    .app-shell {
+      width: 100%;
+      max-width: 1440px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* Raised surface: flat fill plus hairline, depth from the step */
+    .glass {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Top Bar */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 20px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--card-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 500;
+      font-size: 13px;
+    }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Segmented Sliding Pill Selector */
+    .segmented-control {
+      position: relative;
+      display: inline-flex;
+      background: var(--pill-bg);
+      padding: 4px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      user-select: none;
+    }
+
+    .sliding-pill {
+      position: absolute;
+      top: 4px;
+      bottom: 4px;
+      left: 0;
+      border-radius: 4px;
+      background: #f4f4f5;
+      transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), width 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    .segment-btn {
+      position: relative;
+      z-index: 2;
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 8px 16px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: color 0.2s ease, transform 0.12s ease;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .segment-btn:active {
+      transform: scale(0.96);
+    }
+
+    .segment-btn.active {
+      color: #050507;
+      font-weight: 600;
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .badge-green {
+      color: var(--green-text);
+    }
+
+    .badge-red {
+      color: var(--red-text);
+    }
+
+    .badge-grey {
+      color: var(--text-muted);
+    }
+
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    /* Sub Navigation Row */
+    .subnav-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 4px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    /* Device Grid */
+    .devices-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    @media (max-width: 900px) {
+      .devices-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .device-card {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      transition: border-color 0.2s ease;
+    }
+
+    .device-card:hover {
+      border-color: rgba(255, 255, 255, 0.16);
+    }
+
+    .device-card.offline {
+      opacity: 0.72;
+    }
+
+    .device-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .device-name {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .device-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Progress bars */
+    .metric-row {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .metric-label-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .bar-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 2px;
+      transition: width 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .bar-green {
+      background: var(--bar-cpu);
+    }
+
+    .bar-red {
+      background: var(--red-mid);
+    }
+
+    .bar-blue {
+      background: var(--bar-mem);
+    }
+
+    /* Standby Hero */
+    .standby-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 12px;
+      gap: 8px;
+      text-align: center;
+    }
+
+    .standby-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: var(--surface-2);
+      border: 1px solid var(--card-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+    }
+
+    /* Kairos Stats Rail */
+    .stats-rail {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+      gap: 16px;
+      padding: 16px 20px;
+    }
+
+    @media (max-width: 900px) {
+      .stats-rail {
+        grid-template-columns: repeat(3, 1fr);
+      }
+    }
+
+    @media (max-width: 550px) {
+      .stats-rail {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    .stat-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .stat-title {
+      font-size: 11px;
+      letter-spacing: 0.01em;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .stat-value {
+      font-size: 16px;
+      font-weight: 500;
+    }
+
+    .stat-sub {
+      font-size: 10px;
+      color: var(--text-dim);
+    }
+
+    /* Kairos Desk Layout */
+    .desk-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    @media (max-width: 900px) {
+      .desk-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Active Positions Card */
+    .positions-card {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    #positions-list {
+      max-height: 320px;
+      overflow-y: auto;
+      padding-bottom: 8px;
+    }
+
+    .section-header {
+      font-size: 13px;
+      letter-spacing: 0.01em;
+      font-weight: 500;
+      color: var(--text);
+      padding: 0 4px;
+    }
+
+    .executions-card {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .exec-table-wrap {
+      overflow-x: auto;
+      max-height: 240px;
+      overflow-y: auto;
+    }
+
+    .exec-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11px;
+    }
+
+    .exec-table th {
+      text-align: left;
+      color: var(--text-dim);
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      padding: 8px;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      position: sticky;
+      top: 0;
+      background: rgba(18,18,20,0.98);
+    }
+
+    .exec-table td {
+      padding: 8px;
+      border-bottom: 1px solid rgba(255,255,255,0.04);
+      white-space: nowrap;
+    }
+
+    .exec-table tr:hover td {
+      background: rgba(255,255,255,0.03);
+    }
+
+    .exec-side-long { color: var(--green-text); }
+    .exec-side-short { color: var(--red-text); }
+    .exec-pnl-pos { color: var(--green-text); }
+    .exec-pnl-neg { color: var(--red-text); }
+
+    .card-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .card-title {
+      font-size: 13px;
+      letter-spacing: 0.01em;
+      font-weight: 500;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .position-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      transition: background 0.2s ease;
+    }
+
+    .position-item:hover {
+      background: var(--surface-hover);
+    }
+
+    .pos-info {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .pos-symbol-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .pos-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .pos-pnl {
+      text-align: right;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+    }
+
+    .pnl-amount {
+      font-size: 14px;
+      font-weight: 500;
+    }
+
+    /* Order Book Ladder */
+    .ladder-card {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .ladder-header {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      font-size: 11px;
+      letter-spacing: 0.01em;
+      color: var(--text-dim);
+      padding: 0 4px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .ladder-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      position: relative;
+      overflow: hidden;
+      align-items: center;
+    }
+
+    .ladder-depth-bar {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      right: 0;
+      opacity: 0.14;
+      pointer-events: none;
+      transition: width 0.15s ease;
+    }
+
+    .ladder-depth-ask {
+      background: var(--red-mid);
+    }
+
+    .ladder-depth-bid {
+      background: var(--green-mid);
+    }
+
+    .spread-divider {
+      padding: 8px 4px;
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 4px 0;
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    /* Footer info */
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 20px;
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+
+    <!-- Top Navigation Glass Bar -->
+    <header class="glass header">
+      <div class="brand">
+        <div class="brand-icon">Ω</div>
+        <div>
+          <div class="brand-title">OmniHUD <span style="font-size: 10px; color: var(--text-muted); font-weight: 400;">v2.0</span></div>
+          <div class="brand-sub">Ecosystem vitals &amp; Kairos trading desk</div>
+        </div>
+      </div>
+
+      <!-- Center Apple Sliding Pill Selector -->
+      <div class="segmented-control" id="nav-views">
+        <div class="sliding-pill" id="pill-nav"></div>
+        <button class="segment-btn active" onclick="switchView('dashboard', this)">Dashboard</button>
+        <button class="segment-btn" onclick="switchView('devices', this)">Devices</button>
+        <button class="segment-btn" onclick="switchView('kairos', this)">Kairos</button>
+      </div>
+
+      <div class="header-right">
+        <button id="btn-reset-session" onclick="resetSession()" class="segment-btn" style="border: 1px solid var(--card-border); color: var(--red-text); font-size: 12px; padding: 8px 12px; border-radius: 8px; cursor: pointer;" title="Reset session to $100.00 validation baseline">Reset $100</button>
+        <div class="badge badge-green" id="app-badge">
+          <span class="pulse-dot"></span>
+          <span id="feed-status">Synchronized</span>
+        </div>
+        <div class="mono" style="font-size: 12px; color: var(--text-muted);" id="live-clock">--:--:--</div>
+      </div>
+    </header>
+
+    <!-- Sub Navigation Row: Device Filter Pills -->
+    <div class="subnav-row" id="device-filter-row">
+      <div class="segmented-control" id="nav-devices">
+        <div class="sliding-pill" id="pill-devices"></div>
+        <button class="segment-btn active" onclick="filterDevice('all', this)">All Devices</button>
+        <button class="segment-btn" onclick="filterDevice('workstation', this)">Workstation</button>
+        <button class="segment-btn" onclick="filterDevice('surface', this)">Surface</button>
+        <button class="segment-btn" onclick="filterDevice('pizero', this)">Pi Zero 2 W</button>
+      </div>
+      <div class="mono" style="font-size: 11px; color: var(--text-muted);" id="ecosystem-summary">
+        LAN 192.168.0.0/24 • <span id="active-device-count">2/3 Online</span>
+      </div>
+    </div>
+
+    <!-- 1. ECOSYSTEM HARDWARE CARDS -->
+    <section class="devices-grid" id="devices-section">
+
+      <!-- Card 1: Workstation -->
+      <div class="glass device-card" id="card-workstation">
+        <div class="device-header">
+          <div>
+            <div class="device-name">CachyOS Studio Workstation</div>
+            <div class="device-meta mono">192.168.0.176 • CachyOS</div>
+          </div>
+          <div class="badge badge-grey" id="ws-badge">
+            <span class="pulse-dot" style="opacity: 0.5;"></span>
+            <span>Standby</span>
+          </div>
+        </div>
+
+        <div class="standby-box" id="ws-standby-view">
+          <div class="standby-icon">⏻</div>
+          <div style="font-size: 12px; font-weight: 600;">Host in Standby</div>
+          <div style="font-size: 11px; color: var(--text-muted);">RTX 3060 CUDA Rig • Powered off</div>
+        </div>
+
+        <div id="ws-active-view" style="display: none; flex-direction: column; gap: 12px;">
+          <div class="metric-row">
+            <div class="metric-label-row">
+              <span>CPU Load</span>
+              <span class="mono" id="ws-cpu-val">0%</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill bar-green" id="ws-cpu-bar" style="width: 0%;"></div>
+            </div>
+          </div>
+          <div class="metric-row">
+            <div class="metric-label-row">
+              <span>Memory</span>
+              <span class="mono" id="ws-mem-val">0 MB / 32 GB</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill bar-blue" id="ws-mem-bar" style="width: 0%;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 2: Surface Laptop Go 2 -->
+      <div class="glass device-card" id="card-surface">
+        <div class="device-header">
+          <div>
+            <div class="device-name">Surface Laptop Go 2</div>
+            <div class="device-meta mono">192.168.0.171 • Artix Linux</div>
+          </div>
+          <div class="badge badge-green">
+            <span class="pulse-dot"></span>
+            <span>Online</span>
+          </div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label-row">
+            <span>CPU Load</span>
+            <span class="mono" id="sf-cpu-val">24% • 44°C</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill bar-green" id="sf-cpu-bar" style="width: 24%;"></div>
+          </div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label-row">
+            <span>Memory</span>
+            <span class="mono" id="sf-mem-val">3,550 MB / 7,766 MB (46%)</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill bar-blue" id="sf-mem-bar" style="width: 46%;"></div>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); padding-top: 4px;">
+          <span>Battery: <span class="mono" style="color: var(--text);" id="sf-battery">68% Charging</span></span>
+          <span class="mono">linux-surface</span>
+        </div>
+      </div>
+
+      <!-- Card 3: Raspberry Pi Zero 2 W -->
+      <div class="glass device-card" id="card-pizero">
+        <div class="device-header">
+          <div>
+            <div class="device-name">Raspberry Pi Zero 2 W</div>
+            <div class="device-meta mono">192.168.0.149 • Trading Appliance</div>
+          </div>
+          <div class="badge badge-green" id="pi-badge">
+            <span class="pulse-dot"></span>
+            <span id="pi-status-text">Online</span>
+          </div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label-row">
+            <span>CPU Load (Normalized)</span>
+            <span class="mono" id="pi-cpu-val">8% • 47°C</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill bar-green" id="pi-cpu-bar" style="width: 8%;"></div>
+          </div>
+        </div>
+
+        <div class="metric-row">
+          <div class="metric-label-row">
+            <span>Memory (512MB RAM)</span>
+            <span class="mono" id="pi-mem-val">158 MB / 415 MB (38%)</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill bar-blue" id="pi-mem-bar" style="width: 38%;"></div>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-muted); padding-top: 4px;">
+          <span>Appliance daemons: <span class="mono" style="color: var(--text);">market-intel-engine</span></span>
+          <span class="mono" id="pi-loadavg">0.31 0.47 0.52</span>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- 2. KAIROS TRADING DESK -->
+    <div class="section-header">Kairos trading desk</div>
+    <section class="glass stats-rail" id="kairos-stats">
+      <div class="stat-item">
+        <span class="stat-title">Total equity</span>
+        <span class="stat-value mono" id="stat-equity">$100.00</span>
+        <span class="stat-sub" id="stat-equity-sub">Validation 0 / 200</span>
+      </div>
+
+      <div class="stat-item">
+        <span class="stat-title">Realized P&amp;L</span>
+        <span class="stat-value mono" style="color: var(--text-muted);" id="stat-realized-pnl">$0.00</span>
+        <span class="stat-sub mono" id="stat-realized-sub">0.00% Session ROI</span>
+      </div>
+
+      <div class="stat-item">
+        <span class="stat-title">Available cash</span>
+        <span class="stat-value mono" id="stat-cash">$100.00</span>
+        <span class="stat-sub" id="stat-positions-count">0 Active Positions</span>
+      </div>
+
+      <div class="stat-item">
+        <span class="stat-title">Win rate</span>
+        <span class="stat-value mono" id="stat-winrate">0.0%</span>
+        <span class="stat-sub mono" id="stat-winrate-sub">0W / 0L</span>
+      </div>
+
+      <div class="stat-item">
+        <span class="stat-title">Profit factor</span>
+        <span class="stat-value mono" id="stat-profit-factor">0.00</span>
+        <span class="stat-sub mono">Gross Win / Loss</span>
+      </div>
+
+      <div class="stat-item">
+        <span class="stat-title">Payoff ratio</span>
+        <span class="stat-value mono" id="stat-payoff">0.00</span>
+        <span class="stat-sub mono" id="stat-avg-winloss">Avg W $0.00 / L $0.00</span>
+      </div>
+
+      <div class="stat-item">
+        <span class="stat-title">Fees paid</span>
+        <span class="stat-value mono" id="stat-fees">$0.00</span>
+        <span class="stat-sub">Maker + Taker</span>
+      </div>
+
+      <div class="stat-item">
+        <span class="stat-title">Adaptive regime</span>
+        <span class="stat-value mono" style="font-size: 11px; overflow-wrap: anywhere;" id="stat-regime">HIGH_ALPHA_CONVICTION</span>
+        <span class="stat-sub mono" id="stat-regime-sub">TP +1.80% | Dynamic SL -0.60%</span>
+      </div>
+
+      <div class="stat-item">
+        <span class="stat-title">OFI hurdle</span>
+        <span class="stat-value mono" id="stat-ofi-thresh">0.32</span>
+        <span class="stat-sub mono">1.00x Post-Only Limit</span>
+      </div>
+
+
+      <div class="stat-item">
+        <span class="stat-title">Risk controls</span>
+        <span class="stat-value mono" style="font-size: 12px;" id="stat-risk">No Cooldowns</span>
+        <span class="stat-sub mono" id="stat-correlation">Correlation OK</span>
+      </div>
+    </section>
+
+    <!-- 3. KAIROS TRADING TERMINAL DESK -->
+    <section class="desk-grid" id="kairos-desk">
+
+      <!-- Active Positions -->
+      <div class="glass positions-card">
+        <div class="card-title-row">
+          <div class="card-title">
+            <span>Active positions</span>
+            <span class="mono" style="color: var(--text-muted); font-size: 12px;" id="pos-count-badge">0</span>
+          </div>
+          <div class="mono" style="font-size: 11px; color: var(--text-muted);" id="dynamic-sl-badge">Dynamic SL -0.60%</div>
+        </div>
+
+        <div id="positions-list" style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="pos-sub mono" style="text-align: center; padding: 12px;">Awaiting live positions...</div>
+        </div>
+      </div>
+
+      <!-- L2 Order Depth Ladder -->
+      <div class="glass ladder-card">
+        <div class="card-title-row">
+          <div class="card-title">L2 Order Flow Depth</div>
+
+          <!-- Sliding Symbol Selector -->
+          <div class="segmented-control" id="nav-symbols">
+            <div class="sliding-pill" id="pill-symbols"></div>
+            <button class="segment-btn" onclick="selectSymbol('BTCUSDT', this)">BTC</button>
+            <button class="segment-btn" onclick="selectSymbol('ETHUSDT', this)">ETH</button>
+            <button class="segment-btn" onclick="selectSymbol('SOLUSDT', this)">SOL</button>
+            <button class="segment-btn active" onclick="selectSymbol('DOGEUSDT', this)">DOGE</button>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 6px 10px; background: rgba(255, 255, 255, 0.02); border-radius: 10px; font-size: 11px;">
+          <div>
+            <div style="color: var(--text-dim); font-size: 11px;">Live OFI</div>
+            <div class="mono" id="ladder-ofi">0.00</div>
+          </div>
+          <div style="text-align: center;">
+            <div style="color: var(--text-dim); font-size: 11px;">OFI hurdle</div>
+            <div class="mono" id="ofi-hurdle">0.32</div>
+          </div>
+          <div style="text-align: center;">
+            <div style="color: var(--text-dim); font-size: 11px;">Spread</div>
+            <div class="mono" id="ladder-spread">0.0 bps</div>
+          </div>
+          <div style="text-align: right;">
+            <div style="color: var(--text-dim); font-size: 11px;">Micro-price</div>
+            <div class="mono" id="ladder-micro">$0.00</div>
+          </div>
+        </div>
+
+        <div class="ladder-header">
+          <div>Price ($)</div>
+          <div style="text-align: right;">Size</div>
+          <div style="text-align: right;">Depth</div>
+        </div>
+
+        <!-- Asks (Red) -->
+        <div id="ladder-asks" style="display: flex; flex-direction: column; gap: 2px;">
+          <!-- dynamic rows -->
+        </div>
+
+        <!-- Mid Spread Divider -->
+        <div class="spread-divider">
+          <span style="color: var(--text-muted);">Mark Price</span>
+          <span class="mono" style="font-size: 13px;" id="ladder-mid-price">$0.05930</span>
+        </div>
+
+        <!-- Bids (Green) -->
+        <div id="ladder-bids" style="display: flex; flex-direction: column; gap: 2px;">
+          <!-- dynamic rows -->
+        </div>
+      </div>
+
+    </section>
+
+    <!-- 4. RECENT EXECUTIONS -->
+    <section class="glass executions-card">
+      <div class="card-title-row">
+        <div class="card-title">
+          <span>Recent Executions</span>
+          <span class="mono" style="color: var(--text-muted); font-size: 12px;" id="exec-count">0</span>
+        </div>
+        <div class="mono" id="exec-summary" style="font-size: 10px; color: var(--text-dim);">Avg W $0.00 · Avg L $0.00 · Avg Hold 0s</div>
+      </div>
+      <div class="exec-table-wrap">
+        <table class="exec-table mono">
+          <thead>
+            <tr>
+              <th>Time</th><th>Pair</th><th>Side</th><th>Entry</th><th>Exit</th><th>Net P&amp;L</th><th>Fees</th><th>Reason</th><th>M/T</th><th>Hold</th>
+            </tr>
+          </thead>
+          <tbody id="executions-body">
+            <tr><td colspan="10" style="text-align: center; padding: 12px; color: var(--text-muted);">Awaiting live executions...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Bottom Footer -->
+    <footer class="glass footer">
+      <div class="mono">Nodes: 192.168.0.176 [Workstation] • 192.168.0.171 [Surface] • 192.168.0.149 [Pi Zero]</div>
+      <div class="mono">Pi engine: active on port 3000 • Memory: <span id="footer-ram">158 MB / 415 MB</span></div>
+    </footer>
+
+  </div>
+
+  <script>
+    // ==========================================
+    // 1. APPLE SLIDING PILL SELECTOR ENGINE
+    // ==========================================
+    function initPill(controlId, pillId) {
+      const container = document.getElementById(controlId);
+      const pill = document.getElementById(pillId);
+      if (!container || !pill) return;
+
+      const activeBtn = container.querySelector('.segment-btn.active');
+      if (activeBtn) {
+        pill.style.width = activeBtn.offsetWidth + 'px';
+        pill.style.transform = `translate3d(${activeBtn.offsetLeft}px, 0, 0)`;
+      }
+    }
+
+    function movePill(btn, pillId) {
+      const pill = document.getElementById(pillId);
+      if (!pill || !btn) return;
+
+      const container = btn.parentElement;
+      container.querySelectorAll('.segment-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+
+      pill.style.width = btn.offsetWidth + 'px';
+      pill.style.transform = `translate3d(${btn.offsetLeft}px, 0, 0)`;
+    }
+
+    function switchView(view, btn) {
+      movePill(btn, 'pill-nav');
+      const devSection = document.getElementById('devices-section');
+      const filterRow = document.getElementById('device-filter-row');
+      const statsSection = document.getElementById('kairos-stats');
+      const deskSection = document.getElementById('kairos-desk');
+
+      if (view === 'dashboard') {
+        devSection.style.display = 'grid';
+        filterRow.style.display = 'flex';
+        statsSection.style.display = 'grid';
+        deskSection.style.display = 'grid';
+      } else if (view === 'devices') {
+        devSection.style.display = 'grid';
+        filterRow.style.display = 'flex';
+        statsSection.style.display = 'none';
+        deskSection.style.display = 'none';
+      } else if (view === 'kairos') {
+        devSection.style.display = 'none';
+        filterRow.style.display = 'none';
+        statsSection.style.display = 'grid';
+        deskSection.style.display = 'grid';
+      }
+    }
+
+    function filterDevice(id, btn) {
+      movePill(btn, 'pill-devices');
+      const ws = document.getElementById('card-workstation');
+      const sf = document.getElementById('card-surface');
+      const pi = document.getElementById('card-pizero');
+
+      if (id === 'all') {
+        ws.style.display = 'flex';
+        sf.style.display = 'flex';
+        pi.style.display = 'flex';
+      } else if (id === 'workstation') {
+        ws.style.display = 'flex';
+        sf.style.display = 'none';
+        pi.style.display = 'none';
+      } else if (id === 'surface') {
+        ws.style.display = 'none';
+        sf.style.display = 'flex';
+        pi.style.display = 'none';
+      } else if (id === 'pizero') {
+        ws.style.display = 'none';
+        sf.style.display = 'none';
+        pi.style.display = 'flex';
+      }
+    }
+
+    let currentSymbol = 'DOGEUSDT';
+    function selectSymbol(sym, btn) {
+      movePill(btn, 'pill-symbols');
+      currentSymbol = sym;
+      renderLadder();
+    }
+
+    // ==========================================
+    // 2. LIVE CLOCK
+    // ==========================================
+    function updateClock() {
+      const now = new Date();
+      const el = document.getElementById('live-clock');
+      if (el) el.textContent = now.toTimeString().split(' ')[0] + ' Online';
+    }
+    setInterval(updateClock, 1000);
+    updateClock();
+
+    // ==========================================
+    // 3. ECOSYSTEM HARDWARE TELEMETRY PROBING
+    // ==========================================
+    async function pollDevices() {
+      try {
+        const res = await fetch('/api/devices');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data.devices) return;
+
+        let onlineCount = 0;
+        data.devices.forEach(dev => {
+          if (dev.status === 'online') onlineCount++;
+
+          if (dev.id === 'workstation') {
+            const wsStandby = document.getElementById('ws-standby-view');
+            const wsActive = document.getElementById('ws-active-view');
+            const wsBadge = document.getElementById('ws-badge');
+            if (dev.poweredOff || dev.status === 'offline') {
+              wsStandby.style.display = 'flex';
+              wsActive.style.display = 'none';
+              wsBadge.className = 'badge badge-grey';
+              wsBadge.innerHTML = '<span class="pulse-dot" style="opacity: 0.5;"></span><span>Standby</span>';
+            } else {
+              wsStandby.style.display = 'none';
+              wsActive.style.display = 'flex';
+              wsBadge.className = 'badge badge-green';
+              wsBadge.innerHTML = '<span class="pulse-dot"></span><span>Online</span>';
+              if (dev.metrics) {
+                document.getElementById('ws-cpu-val').textContent = dev.metrics.cpuPercent + '%';
+                document.getElementById('ws-cpu-bar').style.width = dev.metrics.cpuPercent + '%';
+                document.getElementById('ws-mem-val').textContent = dev.metrics.ramUsedMb + ' MB / 32 GB';
+                document.getElementById('ws-mem-bar').style.width = dev.metrics.ramPercent + '%';
+              }
+            }
+          } else if (dev.id === 'surface' && dev.metrics) {
+            document.getElementById('sf-cpu-val').textContent = dev.metrics.cpuPercent + '% • ' + dev.metrics.tempC + '°C';
+            document.getElementById('sf-cpu-bar').style.width = dev.metrics.cpuPercent + '%';
+            document.getElementById('sf-mem-val').textContent = dev.metrics.ramUsedMb + ' MB / ' + dev.specs.ramTotalMb + ' MB (' + dev.metrics.ramPercent + '%)';
+            document.getElementById('sf-mem-bar').style.width = dev.metrics.ramPercent + '%';
+            if (dev.metrics.battery) {
+              document.getElementById('sf-battery').textContent = dev.metrics.battery.percent + '% ' + dev.metrics.battery.status;
+            }
+          } else if (dev.id === 'pizero' && dev.metrics) {
+            document.getElementById('pi-cpu-val').textContent = dev.metrics.cpuPercent + '% • ' + dev.metrics.tempC + '°C';
+            document.getElementById('pi-cpu-bar').style.width = dev.metrics.cpuPercent + '%';
+            document.getElementById('pi-mem-val').textContent = dev.metrics.ramUsedMb + ' MB / ' + dev.specs.ramTotalMb + ' MB (' + dev.metrics.ramPercent + '%)';
+            document.getElementById('pi-mem-bar').style.width = dev.metrics.ramPercent + '%';
+            document.getElementById('footer-ram').textContent = dev.metrics.ramUsedMb + ' MB / ' + dev.specs.ramTotalMb + ' MB';
+            if (dev.metrics.loadAvg) {
+              document.getElementById('pi-loadavg').textContent = dev.metrics.loadAvg.join(' ');
+            }
+          }
+        });
+
+        document.getElementById('active-device-count').textContent = onlineCount + '/3 Online';
+      } catch (e) {}
+    }
+
+    setInterval(pollDevices, 2500);
+    pollDevices();
+
+    // ==========================================
+    // 4. KAIROS WEBSOCKET TELEMETRY
+    // ==========================================
+    let latestData = null;
+
+    function renderLadder() {
+      if (!latestData || !latestData.symbols || !latestData.symbols[currentSymbol]) {
+        // Render fallback state
+        renderDefaultLadder();
+        return;
+      }
+
+      const symData = latestData.symbols[currentSymbol];
+      const metrics = symData.metrics || {};
+      document.getElementById('ladder-ofi').textContent = (metrics.ofi_normalized >= 0 ? '+' : '') + (metrics.ofi_normalized || 0).toFixed(3);
+      document.getElementById('ladder-spread').textContent = (metrics.spread_bps || 0).toFixed(1) + ' bps';
+      document.getElementById('ladder-micro').textContent = '$' + (metrics.micro_price || metrics.mid_price || 0).toFixed(symData.symbol.includes('DOGE') ? 5 : 2);
+      document.getElementById('ladder-mid-price').textContent = '$' + (metrics.mid_price || 0).toFixed(symData.symbol.includes('DOGE') ? 5 : 2);
+
+      // Render Asks
+      const asksContainer = document.getElementById('ladder-asks');
+      const asks = (symData.asks || []).slice(0, 4);
+      let asksHtml = '';
+      const maxAskDepth = asks.length ? Math.max(...asks.map(a => a.cumulative_quantity || 1)) : 1;
+      asks.forEach(a => {
+        const pct = Math.min(100, Math.round((a.cumulative_quantity / maxAskDepth) * 100));
+        asksHtml += `
+          <div class="ladder-row mono" style="color: var(--text);">
+            <div class="ladder-depth-bar ladder-depth-ask" style="width: ${pct}%;"></div>
+            <div>$${a.price.toFixed(symData.symbol.includes('DOGE') ? 5 : 2)}</div>
+            <div style="text-align: right;">${a.quantity.toFixed(symData.symbol.includes('DOGE') ? 0 : 4)}</div>
+            <div style="text-align: right; color: var(--text-dim);">${a.cumulative_quantity.toFixed(symData.symbol.includes('DOGE') ? 0 : 4)}</div>
+          </div>
+        `;
+      });
+      asksContainer.innerHTML = asksHtml;
+
+      // Render Bids
+      const bidsContainer = document.getElementById('ladder-bids');
+      const bids = (symData.bids || []).slice(0, 4);
+      let bidsHtml = '';
+      const maxBidDepth = bids.length ? Math.max(...bids.map(b => b.cumulative_quantity || 1)) : 1;
+      bids.forEach(b => {
+        const pct = Math.min(100, Math.round((b.cumulative_quantity / maxBidDepth) * 100));
+        bidsHtml += `
+          <div class="ladder-row mono" style="color: var(--text);">
+            <div class="ladder-depth-bar ladder-depth-bid" style="width: ${pct}%;"></div>
+            <div>$${b.price.toFixed(symData.symbol.includes('DOGE') ? 5 : 2)}</div>
+            <div style="text-align: right;">${b.quantity.toFixed(symData.symbol.includes('DOGE') ? 0 : 4)}</div>
+            <div style="text-align: right; color: var(--text-dim);">${b.cumulative_quantity.toFixed(symData.symbol.includes('DOGE') ? 0 : 4)}</div>
+          </div>
+        `;
+      });
+      bidsContainer.innerHTML = bidsHtml;
+    }
+
+    function renderDefaultLadder() {
+      document.getElementById('ladder-asks').innerHTML = `
+        <div class="ladder-row mono" style="color: var(--text);"><div class="ladder-depth-bar ladder-depth-ask" style="width: 80%;"></div><div>$0.05938</div><div style="text-align: right;">743,784</div><div style="text-align: right; color: var(--text-dim);">4,802,433</div></div>
+        <div class="ladder-row mono" style="color: var(--text);"><div class="ladder-depth-bar ladder-depth-ask" style="width: 65%;"></div><div>$0.05937</div><div style="text-align: right;">864,455</div><div style="text-align: right; color: var(--text-dim);">4,118,549</div></div>
+        <div class="ladder-row mono" style="color: var(--text);"><div class="ladder-depth-bar ladder-depth-ask" style="width: 45%;"></div><div>$0.05936</div><div style="text-align: right;">807,121</div><div style="text-align: right; color: var(--text-dim);">3,254,194</div></div>
+        <div class="ladder-row mono" style="color: var(--text);"><div class="ladder-depth-bar ladder-depth-ask" style="width: 20%;"></div><div>$0.05935</div><div style="text-align: right;">663,562</div><div style="text-align: right; color: var(--text-dim);">2,447,073</div></div>
+      `;
+      document.getElementById('ladder-bids').innerHTML = `
+        <div class="ladder-row mono" style="color: var(--text);"><div class="ladder-depth-bar ladder-depth-bid" style="width: 25%;"></div><div>$0.05930</div><div style="text-align: right;">63,545</div><div style="text-align: right; color: var(--text-dim);">63,545</div></div>
+        <div class="ladder-row mono" style="color: var(--text);"><div class="ladder-depth-bar ladder-depth-bid" style="width: 45%;"></div><div>$0.05929</div><div style="text-align: right;">332,404</div><div style="text-align: right; color: var(--text-dim);">395,949</div></div>
+        <div class="ladder-row mono" style="color: var(--text);"><div class="ladder-depth-bar ladder-depth-bid" style="width: 65%;"></div><div>$0.05928</div><div style="text-align: right;">561,099</div><div style="text-align: right; color: var(--text-dim);">957,048</div></div>
+        <div class="ladder-row mono" style="color: var(--text);"><div class="ladder-depth-bar ladder-depth-bid" style="width: 85%;"></div><div>$0.05927</div><div style="text-align: right;">378,934</div><div style="text-align: right; color: var(--text-dim);">1,335,982</div></div>
+      `;
+    }
+
+    function fmtUsd(v, digits = 2) {
+      const n = Number(v) || 0;
+      return (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(digits);
+    }
+
+    function fmtPct(v, digits = 2) {
+      const n = Number(v) || 0;
+      return (n >= 0 ? '+' : '') + n.toFixed(digits) + '%';
+    }
+
+    function timeAgo(ts) {
+      if (!ts) return '—';
+      const d = new Date(Number(ts));
+      if (isNaN(d.getTime())) return '—';
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    }
+
+    function renderPortfolio(p) {
+      if (!p) return;
+      const equity = Number(p.total_equity) || 0;
+      const cash = Number(p.available_cash) || 0;
+      const realized = Number(p.total_realized_pnl) || 0;
+      const initial = Number(p.initial_balance) || 100;
+      const winRate = Number(p.win_rate) || 0;
+      const pf = Number(p.profit_factor) || 0;
+      const payoff = Number(p.payoff_ratio) || 0;
+      const fees = Number(p.total_fees_paid ?? p.fees_paid) || 0;
+      const avgWin = Number(p.avg_win_usd) || 0;
+      const avgLoss = Number(p.avg_loss_usd) || 0;
+      const avgHold = Number(p.avg_hold_seconds) || 0;
+      const validation = Number(p.validation_trades) || 0;
+      const validationTarget = Number(p.validation_target) || 200;
+      const positions = Array.isArray(p.positions) ? p.positions : [];
+      const closed = Array.isArray(p.closed_trades) ? p.closed_trades : [];
+      const cooldowns = p.cooldowns && typeof p.cooldowns === 'object' ? p.cooldowns : {};
+      const slPct = Number(p.dynamic_sl_pct ?? -0.006) * 100;
+      const ofiHurdle = Number(p.dynamic_ofi_threshold ?? 0.32);
+
+      document.getElementById('stat-equity').textContent = fmtUsd(equity);
+      document.getElementById('stat-equity-sub').textContent = `${validation} of ${validationTarget} validation trades`;
+      document.getElementById('stat-cash').textContent = fmtUsd(cash);
+      document.getElementById('stat-positions-count').textContent = `${positions.length} Active Position${positions.length === 1 ? '' : 's'}`;
+
+      const pnlEl = document.getElementById('stat-realized-pnl');
+      pnlEl.textContent = fmtUsd(realized);
+      pnlEl.style.color = realized >= 0 ? 'var(--green-text)' : 'var(--red-text)';
+      document.getElementById('stat-realized-sub').textContent = `${fmtPct((realized / Math.max(initial, 0.01)) * 100)} Session ROI`;
+
+      document.getElementById('stat-winrate').textContent = `${winRate.toFixed(1)}%`;
+      document.getElementById('stat-winrate-sub').textContent = `${Number(p.winning_trades) || 0}W / ${Number(p.losing_trades) || 0}L`;
+      document.getElementById('stat-profit-factor').textContent = pf.toFixed(2);
+      document.getElementById('stat-payoff').textContent = payoff.toFixed(2);
+      document.getElementById('stat-avg-winloss').textContent = `Avg W ${fmtUsd(avgWin)} / L ${fmtUsd(avgLoss)}`;
+      document.getElementById('stat-fees').textContent = fmtUsd(fees, 3);
+      document.getElementById('stat-regime').textContent = p.adaptive_regime || 'HIGH_ALPHA_CONVICTION';
+      document.getElementById('stat-regime-sub').textContent = `TP +${(Number(p.dynamic_tp_pct ?? 0.018) * 100).toFixed(2)}% | Dynamic SL ${slPct.toFixed(2)}%`;
+      document.getElementById('stat-ofi-thresh').textContent = ofiHurdle.toFixed(2);
+      document.getElementById('ofi-hurdle').textContent = ofiHurdle.toFixed(2);
+      document.getElementById('dynamic-sl-badge').textContent = `Dynamic SL ${slPct.toFixed(2)}%`;
+
+      const cooldownSyms = Object.keys(cooldowns);
+      if (cooldownSyms.length) {
+        const now = Date.now();
+        document.getElementById('stat-risk').textContent = cooldownSyms.map(sym => {
+          const until = Number(cooldowns[sym]) || 0;
+          const mins = Math.max(0, Math.ceil((until - now) / 60000));
+          return `${sym} ${mins}m`;
+        }).join(' · ');
+      } else {
+        document.getElementById('stat-risk').textContent = 'No Cooldowns';
+      }
+      document.getElementById('stat-correlation').textContent = p.correlation_cap_active ? 'Correlation Cap ACTIVE' : 'Correlation OK';
+
+      const list = document.getElementById('positions-list');
+      document.getElementById('pos-count-badge').textContent = positions.length;
+      if (!positions.length) {
+        list.innerHTML = '<div class="pos-sub mono" style="text-align: center; padding: 12px;">No open positions — flat.</div>';
+      } else {
+        list.innerHTML = positions.map(pos => {
+          const isLong = pos.side === 'Bid' || pos.side === 'LONG' || pos.side === 'long';
+          const ret = Number(pos.return_pct) * 100;
+          const pnl = Number(pos.unrealized_pnl) || 0;
+          const color = pnl >= 0 ? 'var(--green-text)' : 'var(--red-text)';
+          const stopLabel = pos.breakeven_locked ? 'BE Locked' : `Dynamic SL ${slPct.toFixed(2)}%`;
+          const ofi = Number(pos.trigger_ofi) || 0;
+          return `
+            <div class="position-item">
+              <div class="pos-info">
+                <div class="pos-symbol-row">
+                  <span class="badge ${isLong ? 'badge-green' : 'badge-red'} mono" style="font-size: 11px;">${isLong ? 'LONG' : 'SHORT'}</span>
+                  <span>${pos.symbol || ''}</span>
+                  <span class="mono" style="font-size: 11px; color: var(--text-muted);">× ${Number(pos.quantity || 0).toFixed(6)}</span>
+                </div>
+                <div class="pos-sub mono">Entry: ${fmtUsd(pos.entry_price, 5)} • Mark: ${fmtUsd(pos.current_price, 5)}</div>
+              </div>
+              <div class="pos-pnl">
+                <div class="pnl-amount mono" style="color: ${color};">${fmtUsd(pnl)} (${fmtPct(ret)})</div>
+                <div class="mono" style="font-size: 10px; color: ${pos.breakeven_locked ? 'var(--green-text)' : 'var(--text-muted)'};">${stopLabel} • OFI ${ofi.toFixed(2)}</div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      const body = document.getElementById('executions-body');
+      document.getElementById('exec-count').textContent = closed.length;
+      document.getElementById('exec-summary').textContent = `Avg W ${fmtUsd(avgWin)} · Avg L ${fmtUsd(avgLoss)} · Avg Hold ${Math.round(avgHold)}s`;
+      if (!closed.length) {
+        body.innerHTML = '<tr><td colspan="10" style="text-align: center; padding: 12px; color: var(--text-muted);">Awaiting live executions...</td></tr>';
+      } else {
+        body.innerHTML = closed.slice(0, 20).map(t => {
+          const isLong = t.side === 'Bid' || t.side === 'LONG' || t.side === 'long';
+          const net = Number(t.net_pnl ?? t.pnl) || 0;
+          const reason = t.exit_reason || '—';
+          const mt = t.maker_vs_taker || '—';
+          const hold = Number(t.duration_secs) || 0;
+          const partial = t.partial ? ' · PARTIAL' : '';
+          return `
+            <tr>
+              <td>${timeAgo(t.timestamp)}</td>
+              <td>${t.symbol || ''}</td>
+              <td class="${isLong ? 'exec-side-long' : 'exec-side-short'}">${isLong ? 'LONG' : 'SHORT'}</td>
+              <td>${fmtUsd(t.entry_price, 5)}</td>
+              <td>${fmtUsd(t.exit_price, 5)}</td>
+              <td class="${net >= 0 ? 'exec-pnl-pos' : 'exec-pnl-neg'}">${fmtUsd(net)}</td>
+              <td>${fmtUsd(t.fees, 3)}</td>
+              <td>${reason}${partial}</td>
+              <td>${mt}</td>
+              <td>${hold}s</td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    function connectWs() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${location.host}/ws`;
+      let ws;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch (e) {
+        setTimeout(connectWs, 3000);
+        return;
+      }
+
+      ws.onopen = () => {
+        const badge = document.getElementById('app-badge');
+        badge.className = 'badge badge-green';
+        document.getElementById('feed-status').textContent = 'Synchronized';
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          latestData = data;
+
+          if (data.portfolio) {
+            renderPortfolio(data.portfolio);
+          }
+
+          renderLadder();
+        } catch (e) {}
+      };
+
+      ws.onclose = () => {
+        const badge = document.getElementById('app-badge');
+        badge.className = 'badge badge-red';
+        document.getElementById('feed-status').textContent = 'Reconnecting...';
+        setTimeout(connectWs, 2000);
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
+    }
+
+    async function resetSession() {
+      if (!confirm('Reset Kairos session back to $100.00 baseline and clear trade history?')) return;
+      try {
+        const res = await fetch('/api/reset', { method: 'POST' });
+        if (res.ok) {
+          console.log('Session reset dispatched.');
+        }
+      } catch (err) {
+        console.error('Reset request failed:', err);
+      }
+    }
+
+    // Initialize layout
+    window.addEventListener('load', () => {
+      initPill('nav-views', 'pill-nav');
+      initPill('nav-devices', 'pill-devices');
+      initPill('nav-symbols', 'pill-symbols');
+      renderDefaultLadder();
+      connectWs();
+    });
+
+    window.addEventListener('resize', () => {
+      initPill('nav-views', 'pill-nav');
+      initPill('nav-devices', 'pill-devices');
+      initPill('nav-symbols', 'pill-symbols');
+    });
+  </script>
+</body>
+</html>

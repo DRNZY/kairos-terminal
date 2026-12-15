@@ -53,9 +53,19 @@ async fn main() {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
+    if std::env::args().any(|a| a == "--dry-run") {
+        match PaperTrader::dry_run_self_test() {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("Dry-run self-test failed: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
     info!("===========================================================");
     info!("   KAIROS: HIGH-PERFORMANCE RUST MARKET INTELLIGENCE      ");
-    info!("   Multi-Asset: BTC, ETH, SOL, DOGE | $100K Dynamic Port   ");
+    info!("   Multi-Asset: BTC, ETH, SOL, DOGE | $100 Validation Port ");
     info!("===========================================================");
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<MarketEvent>(30_000);
@@ -75,6 +85,8 @@ async fn main() {
         spread_bps: None,
         ofi_normalized: 0.0,
         ofi_trend: 0.0,
+        ofi_slow: 0.0,
+        ofi_slow_60: 0.0,
         raw_ofi: 0.0,
         bid_depth_10: 0.0,
         ask_depth_10: 0.0,
@@ -83,19 +95,17 @@ async fn main() {
         depth_imbalance_ratio: 0.5,
         total_bid_levels: 0,
         total_ask_levels: 0,
+        atr_15m: None,
+        vwap_1h: None,
+        ema_20_15m: None,
+        ema_50_15m: None,
         timestamp: 0,
     };
 
-    let args: Vec<String> = std::env::args().collect();
-    let reset_session = args.iter().any(|a| a == "--reset" || a == "--reset-session" || a == "-r");
-
-    let mut paper_trader = if reset_session {
-        info!("🔄 CLI RESET: Reset flag detected. Initializing fresh $100 baseline.");
-        PaperTrader::reset_state()
-    } else {
-        PaperTrader::load_or_new()
-    };
-    let initial_portfolio = paper_trader.summary();
+    let filters = trading::filters::fetch_filters(&symbols).await;
+    let mut paper_trader = PaperTrader::load_or_new(filters);
+    let boot_now = chrono::Utc::now().timestamp_millis() as u64;
+    let initial_portfolio = paper_trader.summary(boot_now);
 
     let initial_snapshot = TelemetrySnapshot {
         symbol: "BTCUSDT".into(),
@@ -103,7 +113,7 @@ async fn main() {
         bids: Vec::new(),
         asks: Vec::new(),
         recent_trades: Vec::new(),
-        portfolio: initial_portfolio,
+        portfolio: initial_portfolio.clone(),
         symbols: HashMap::new(),
         connection_status: "Initializing Multi-Asset Engine...".into(),
         events_per_sec: 0,
@@ -111,12 +121,13 @@ async fn main() {
     };
 
     let (snapshot_tx, snapshot_rx) = tokio::sync::watch::channel(initial_snapshot);
+    let (reset_tx, mut reset_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
 
     let server_port = 3000;
-    tokio::spawn(server::start_server(server_port, snapshot_rx));
+    tokio::spawn(server::start_server(server_port, snapshot_rx, reset_tx));
 
     let notifier = TelegramNotifier::new();
-    notifier.notify_online(SUPPORTED_SYMBOLS, paper_trader.initial_balance);
+    notifier.notify_online(SUPPORTED_SYMBOLS, &initial_portfolio);
 
     let ingestor = BinanceIngestor::new(symbols.clone(), event_tx);
     ingestor.start();
@@ -125,18 +136,32 @@ async fn main() {
     let mut ticker = interval(Duration::from_millis(50));
     // Hourly concise P&L report (fires every 3600 seconds)
     let mut hourly_ticker = interval_at(Instant::now() + Duration::from_secs(3600), Duration::from_secs(3600));
-    let mut last_hourly_realized_pnl: f64 = 0.0;
+    let mut last_hourly_realized_pnl: f64 = initial_portfolio.total_realized_pnl;
 
     let mut event_count: u64 = 0;
     let mut last_rate_check = std::time::Instant::now();
     let mut events_per_sec: u64 = 0;
+    let mut last_tick_instant = Instant::now();
+    let mut last_watchdog_ping = Instant::now();
 
     info!("Multi-Asset Engine running. Serving telemetry on http://localhost:{}", server_port);
+    sd_notify("READY=1");
 
     loop {
         tokio::select! {
             Some(event) = event_rx.recv() => {
                 event_count += 1;
+
+                match &event {
+                    MarketEvent::Snapshot { .. } | MarketEvent::DepthDelta { .. } | MarketEvent::Trade { .. } => {
+                        last_tick_instant = Instant::now();
+                        if last_watchdog_ping.elapsed() >= Duration::from_secs(5) {
+                            sd_notify("WATCHDOG=1");
+                            last_watchdog_ping = Instant::now();
+                        }
+                    }
+                    _ => {}
+                }
 
                 match event {
                     MarketEvent::Snapshot { symbol, last_update_id, bids, asks, timestamp } => {
@@ -181,9 +206,19 @@ async fn main() {
                 }
             }
 
+            Some(_) = reset_rx.recv() => {
+                paper_trader.reset_session();
+                let summary = paper_trader.summary(chrono::Utc::now().timestamp_millis() as u64);
+                info!(
+                    "🔄 SESSION RESET PUBLISHED: equity=${:.2} | trades={} | validation={}/{}",
+                    summary.total_equity, summary.total_trades, summary.validation_trades, summary.validation_target
+                );
+            }
+
             // Hourly PnL Report Dispatcher (zero per-trade spam)
             _ = hourly_ticker.tick() => {
-                let summary = paper_trader.summary();
+                let mut summary = paper_trader.summary(chrono::Utc::now().timestamp_millis() as u64);
+                summary.last_tick_age_sec = last_tick_instant.elapsed().as_secs();
                 let hourly_delta = summary.total_realized_pnl - last_hourly_realized_pnl;
                 last_hourly_realized_pnl = summary.total_realized_pnl;
                 info!(
@@ -206,15 +241,17 @@ async fn main() {
 
                 for sym in &symbols {
                     if let Some(engine) = symbol_engines.get_mut(sym) {
-                        let metrics = engine.metrics_calc.compute(&mut engine.book, now);
+                        let metrics = engine.metrics_calc.compute(&mut engine.book, &engine.recent_trades, now);
 
                         // Update paper trader and process alerts internally without Telegram spam
                         if let Some(alert) = paper_trader.update(sym, &metrics, &engine.book, &engine.recent_trades, now) {
                             match alert {
-                                PaperTradeAlert::Entered { symbol, side, entry_price, quantity, trigger_ofi, fee } => {
+                                PaperTradeAlert::Entered {
+                                    symbol, side, entry_price, quantity, trigger_ofi, fee, order_type, maker_vs_taker,
+                                } => {
                                     info!(
-                                        "EXECUTION: Entered {:?} on {} [MAKER] at ${:.4} (Qty: {:.4}, OFI: {:.2}, Fee: ${:.2})",
-                                        side, symbol, entry_price, quantity, trigger_ofi, fee
+                                        "EXECUTION: Entered {:?} on {} at ${:.4} (Qty: {:.8}, OFI: {:.3}, Fee: ${:.4}, {} / {})",
+                                        side, symbol, entry_price, quantity, trigger_ofi, fee, order_type, maker_vs_taker
                                     );
                                 }
                                 PaperTradeAlert::Exited {
@@ -225,13 +262,34 @@ async fn main() {
                                     quantity,
                                     pnl,
                                     pnl_pct,
+                                    fees,
+                                    net_pnl,
                                     duration_secs,
                                     exit_reason,
+                                    maker_vs_taker,
                                     new_balance,
+                                    remaining_quantity,
+                                    partial,
                                 } => {
                                     info!(
-                                        "EXECUTION: Closed {:?} on {} at ${:.4} (Entry: ${:.4}, Qty: {:.4}, PnL: ${:+.2} [{:+.2}%], Duration: {}s, Cash: ${:.2}) | {}",
-                                        side, symbol, exit_price, entry_price, quantity, pnl, pnl_pct, duration_secs, new_balance, exit_reason
+                                        "EXECUTION: Closed {:?} on {} at ${:.4} (Entry: ${:.4}, Qty: {:.8}, Net: ${:+.2} [{:+.2}%], Fees: ${:.4}, {}s, Cash: ${:.2}, Remaining: {:.8}, Partial: {}, {} ) | {}",
+                                        side, symbol, exit_price, entry_price, quantity, net_pnl, pnl_pct, fees, duration_secs, new_balance, remaining_quantity, partial, maker_vs_taker, exit_reason
+                                    );
+                                    let _ = pnl;
+                                }
+                                PaperTradeAlert::PartialExit {
+                                    symbol,
+                                    side,
+                                    quantity,
+                                    exit_price,
+                                    pnl,
+                                    pnl_pct,
+                                    exit_reason,
+                                    remaining_quantity,
+                                } => {
+                                    info!(
+                                        "EXECUTION: Partial {:?} on {} closed {:.8} at ${:.4} (Net: ${:+.2} [{:+.2}%], Runner: {:.8}) | {}",
+                                        side, symbol, quantity, exit_price, pnl, pnl_pct, remaining_quantity, exit_reason
                                     );
                                 }
                             }
@@ -288,6 +346,8 @@ async fn main() {
                             spread_bps: None,
                             ofi_normalized: 0.0,
                             ofi_trend: 0.0,
+                            ofi_slow: 0.0,
+                            ofi_slow_60: 0.0,
                             raw_ofi: 0.0,
                             bid_depth_10: 0.0,
                             ask_depth_10: 0.0,
@@ -296,6 +356,10 @@ async fn main() {
                             depth_imbalance_ratio: 0.5,
                             total_bid_levels: 0,
                             total_ask_levels: 0,
+                            atr_15m: None,
+                            vwap_1h: None,
+                            ema_20_15m: None,
+                            ema_50_15m: None,
                             timestamp: now,
                         },
                         Vec::new(),
@@ -310,7 +374,11 @@ async fn main() {
                     bids: p_bids,
                     asks: p_asks,
                     recent_trades: p_trades,
-                    portfolio: paper_trader.summary(),
+                    portfolio: {
+                        let mut p = paper_trader.summary(now);
+                        p.last_tick_age_sec = last_tick_instant.elapsed().as_secs();
+                        p
+                    },
                     symbols: symbols_dto,
                     connection_status: connection_status.clone(),
                     events_per_sec,
@@ -345,6 +413,26 @@ fn load_env() {
             if let Some((k, v)) = trimmed.split_once('=') {
                 std::env::set_var(k.trim(), v.trim());
             }
+        }
+    }
+}
+
+fn sd_notify(state: &str) {
+    if let Ok(sock_path) = std::env::var("NOTIFY_SOCKET") {
+        if let Ok(socket) = std::os::unix::net::UnixDatagram::unbound() {
+            if let Some(path) = sock_path.strip_prefix('@') {
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::linux::net::SocketAddrExt;
+                    if let Ok(addr) = std::os::unix::net::SocketAddr::from_abstract_name(path.as_bytes()) {
+                        if socket.connect_addr(&addr).is_ok() {
+                            let _ = socket.send(state.as_bytes());
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = socket.send_to(state.as_bytes(), &sock_path);
         }
     }
 }

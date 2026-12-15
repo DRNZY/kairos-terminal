@@ -5,10 +5,11 @@ use axum::{
         State,
     },
     response::Html,
-    routing::get,
+    routing::{get, post},
+    Json,
     Router,
 };
-use tokio::sync::watch::Receiver;
+use tokio::sync::{mpsc::UnboundedSender, watch::Receiver};
 use tower_http::cors::CorsLayer;
 use tracing::info;
 
@@ -16,14 +17,20 @@ use super::telemetry::TelemetrySnapshot;
 
 pub struct AppState {
     pub snapshot_rx: Receiver<TelemetrySnapshot>,
+    pub reset_tx: UnboundedSender<()>,
 }
 
-pub async fn start_server(port: u16, snapshot_rx: Receiver<TelemetrySnapshot>) {
-    let state = Arc::new(AppState { snapshot_rx });
+pub async fn start_server(
+    port: u16,
+    snapshot_rx: Receiver<TelemetrySnapshot>,
+    reset_tx: UnboundedSender<()>,
+) {
+    let state = Arc::new(AppState { snapshot_rx, reset_tx });
 
     let app = Router::new()
         .route("/", get(dashboard_html))
         .route("/ws", get(ws_handler))
+        .route("/api/reset", post(reset_handler))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
@@ -55,8 +62,22 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     }
 }
 
-async fn dashboard_html() -> Html<&'static str> {
-    Html(DASHBOARD_HTML)
+async fn reset_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let _ = state.reset_tx.send(());
+    Json(serde_json::json!({
+        "ok": true,
+        "message": "session reset queued: $100.00 baseline, trade log cleared"
+    }))
+}
+
+async fn dashboard_html() -> Html<String> {
+    match tokio::fs::read_to_string("public/index.html").await {
+        Ok(html) => Html(html),
+        Err(err) => {
+            info!("public/index.html unavailable ({}); serving embedded fallback", err);
+            Html(DASHBOARD_HTML.to_string())
+        }
+    }
 }
 
 const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
@@ -319,7 +340,7 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
         </div>
 
         <!-- Portfolio Overview Grid -->
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-2 bg-zinc-950/80 p-3 rounded-xl border border-zinc-800/80 text-xs num-mono">
+        <div class="grid grid-cols-3 gap-2 bg-zinc-950/80 p-3 rounded-xl border border-zinc-800/80 text-xs num-mono">
           <div>
             <div class="text-zinc-500 text-[10px] uppercase tracking-wider font-semibold">Total Equity</div>
             <div id="port-equity" class="font-bold text-white text-sm tracking-tight">$100,000.00</div>
@@ -327,10 +348,6 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
           <div>
             <div class="text-zinc-500 text-[10px] uppercase tracking-wider font-semibold">Cash Available</div>
             <div id="port-cash" class="font-semibold text-zinc-300 text-sm tracking-tight">$100,000.00</div>
-          </div>
-          <div>
-            <div class="text-zinc-500 text-[10px] uppercase tracking-wider font-semibold">Open PnL</div>
-            <div id="port-unrealized-pnl" class="font-bold text-zinc-400 text-sm tracking-tight">$0.00</div>
           </div>
           <div>
             <div class="text-zinc-500 text-[10px] uppercase tracking-wider font-semibold">Realized PnL</div>
@@ -470,7 +487,6 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
 
     const elPortEquity = document.getElementById('port-equity');
     const elPortCash = document.getElementById('port-cash');
-    const elPortUnrealizedPnl = document.getElementById('port-unrealized-pnl');
     const elPortPnl = document.getElementById('port-pnl');
     const elPortWinrate = document.getElementById('port-winrate');
     const elPosBadge = document.getElementById('pos-status-badge');
@@ -660,17 +676,6 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       if (port) {
         elPortEquity.textContent = `$${port.total_equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         elPortCash.textContent = `$${port.available_cash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-        const unpnl = port.total_unrealized_pnl || 0.0;
-        const unpnlSign = unpnl >= 0 ? '+' : '';
-        const unpnlPct = port.initial_balance > 0 ? (unpnl / port.initial_balance) * 100 : 0.0;
-        if (elPortUnrealizedPnl) {
-          elPortUnrealizedPnl.textContent = `${unpnlSign}$${unpnl.toFixed(2)} (${unpnlSign}${unpnlPct.toFixed(2)}%)`;
-          elPortUnrealizedPnl.className = unpnl > 0.001
-            ? 'font-bold text-emerald-400 text-sm tracking-tight'
-            : (unpnl < -0.001 ? 'font-bold text-red-400 text-sm tracking-tight' : 'font-bold text-zinc-400 text-sm tracking-tight');
-        }
-
         const pnlSign = port.total_realized_pnl >= 0 ? '+' : '';
         const pnlPct = (port.total_realized_pnl / port.initial_balance) * 100;
         elPortPnl.textContent = `${pnlSign}$${port.total_realized_pnl.toFixed(2)} (${pnlSign}${pnlPct.toFixed(2)}%)`;

@@ -21,12 +21,14 @@ pub struct Position {
     pub trailing_stop_price: Option<f64>,
     pub breakeven_locked: bool,
     pub ratchet_level: u32,
-    #[serde(default = "default_order_type")]
-    pub order_type: String,
-}
-
-fn default_order_type() -> String {
-    "MAKER".to_string()
+    #[serde(default)]
+    pub initial_quantity: f64,
+    #[serde(default)]
+    pub partial_exited: bool,
+    #[serde(default)]
+    pub entry_maker: bool,
+    #[serde(default)]
+    pub stop_price: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,16 +41,16 @@ pub struct ClosedTrade {
     pub gross_pnl: f64,
     pub fees: f64,
     pub pnl: f64, // net realized PnL after all fees
+    #[serde(default)]
+    pub net_pnl: f64,
     pub pnl_pct: f64,
     pub duration_secs: u64,
     pub exit_reason: String,
-    pub timestamp: u64,
-    #[serde(default = "default_maker_taker")]
+    #[serde(default)]
     pub maker_vs_taker: String,
-}
-
-fn default_maker_taker() -> String {
-    "MAKER/MAKER".to_string()
+    #[serde(default)]
+    pub partial: bool,
+    pub timestamp: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,7 +62,23 @@ pub struct PaperPortfolioSummary {
     pub total_unrealized_pnl: f64,
     pub total_trades: usize,
     pub winning_trades: usize,
+    pub losing_trades: usize,
     pub win_rate: f64,
+    pub profit_factor: f64,
+    pub payoff_ratio: f64,
+    pub avg_win_usd: f64,
+    pub avg_loss_usd: f64,
+    pub avg_hold_seconds: u64,
+    pub fees_paid: f64,
+    pub total_fees_paid: f64,
+    pub maker_fills: usize,
+    pub taker_fills: usize,
+    pub exit_reason_counts: HashMap<String, usize>,
+    pub cooldowns: HashMap<String, u64>,
+    pub correlation_cap_active: bool,
+    pub validation_trades: usize,
+    pub validation_target: usize,
+    pub closed_trades: Vec<ClosedTrade>,
     pub positions: Vec<Position>,
     pub position: Option<Position>,
     pub adaptive_regime: String,
@@ -72,13 +90,9 @@ pub struct PaperPortfolioSummary {
     pub peak_equity: f64,
     pub memory_persisted: bool,
     #[serde(default)]
-    pub profit_factor: f64,
+    pub last_tick_age_sec: u64,
     #[serde(default)]
-    pub avg_win: f64,
-    #[serde(default)]
-    pub avg_loss: f64,
-    #[serde(default)]
-    pub total_fees_paid: f64,
+    pub last_trade_ts: u64,
 }
 
 #[derive(Debug, Clone)]

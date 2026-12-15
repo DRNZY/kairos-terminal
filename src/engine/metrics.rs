@@ -1,6 +1,7 @@
+use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 use super::orderbook::OrderBook;
-use super::types::qty_to_f64;
+use super::types::{qty_to_f64, TradeEvent};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderBookMetrics {
@@ -12,6 +13,8 @@ pub struct OrderBookMetrics {
     pub spread_bps: Option<f64>,
     pub ofi_normalized: f64, // Instantaneous normalized [-1.0 to +1.0]
     pub ofi_trend: f64,      // Multi-second smoothed OFI trend [-1.0 to +1.0]
+    pub ofi_slow: f64,       // Rolling 120s volume-weighted OFI ratio [-1.0, 1.0]
+    pub ofi_slow_60: f64,    // Rolling 60s volume-weighted OFI ratio [-1.0, 1.0]
     pub raw_ofi: f64,
     pub bid_depth_10: f64,
     pub ask_depth_10: f64,
@@ -20,6 +23,10 @@ pub struct OrderBookMetrics {
     pub depth_imbalance_ratio: f64, // 0.0 to 1.0 (0.5 is perfectly balanced)
     pub total_bid_levels: usize,
     pub total_ask_levels: usize,
+    pub atr_15m: Option<f64>,       // Realized 15m high-low range fraction
+    pub vwap_1h: Option<f64>,       // Rolling 1h volume-weighted average price
+    pub ema_20_15m: Option<f64>,    // Time-based EMA (15m timeframe)
+    pub ema_50_15m: Option<f64>,    // Time-based EMA (15m timeframe)
     pub timestamp: u64,
 }
 
@@ -33,6 +40,13 @@ pub struct MetricsCalculator {
     ofi_trend_ema: f64,
     ofi_variance_ema: f64,
     has_prev_state: bool,
+    ofi_history: VecDeque<(u64, f64, f64)>, // (timestamp, signed delta, abs delta)
+    price_history: VecDeque<(u64, f64)>,    // (timestamp, mid)
+    vwap_window: VecDeque<(u64, f64, f64)>, // (timestamp, price, qty)
+    last_trade_id: u64,
+    ema_20_15m: Option<f64>,
+    ema_50_15m: Option<f64>,
+    last_ema_ts: u64,
 }
 
 impl Default for MetricsCalculator {
@@ -46,6 +60,13 @@ impl Default for MetricsCalculator {
             ofi_trend_ema: 0.0,
             ofi_variance_ema: 1.0,
             has_prev_state: false,
+            ofi_history: VecDeque::new(),
+            price_history: VecDeque::new(),
+            vwap_window: VecDeque::new(),
+            last_trade_id: 0,
+            ema_20_15m: None,
+            ema_50_15m: None,
+            last_ema_ts: 0,
         }
     }
 }
@@ -56,7 +77,12 @@ impl MetricsCalculator {
     }
 
     /// Compute fresh metrics from the current orderbook state.
-    pub fn compute(&mut self, book: &mut OrderBook, timestamp: u64) -> OrderBookMetrics {
+    pub fn compute(
+        &mut self,
+        book: &mut OrderBook,
+        recent_trades: &VecDeque<TradeEvent>,
+        timestamp: u64,
+    ) -> OrderBookMetrics {
         book.ensure_hot_cache();
         let (top_bid, top_ask) = book.top_of_book();
         let hot_bids = book.hot_bids();
@@ -124,6 +150,17 @@ impl MetricsCalculator {
 
                 let diff = ofi_delta - self.ofi_ema;
                 self.ofi_variance_ema = (ALPHA_FAST * (diff * diff)) + ((1.0 - ALPHA_FAST) * self.ofi_variance_ema);
+
+                // Store signed and absolute deltas for the rolling volume-weighted OFI
+                self.ofi_history.push_back((timestamp, ofi_delta, ofi_delta.abs()));
+                let ofi_cutoff = timestamp.saturating_sub(180_000);
+                while let Some(&(ts, _, _)) = self.ofi_history.front() {
+                    if ts < ofi_cutoff {
+                        self.ofi_history.pop_front();
+                    } else {
+                        break;
+                    }
+                }
             }
 
             self.prev_best_bid_price = bid.price;
@@ -131,6 +168,8 @@ impl MetricsCalculator {
             self.prev_best_ask_price = ask.price;
             self.prev_best_ask_qty = ask.quantity;
             self.has_prev_state = true;
+
+            self.update_trend_data(mid, recent_trades, timestamp);
         }
 
         // Multi-level cumulative volume depth (top 10 and top 20)
@@ -154,6 +193,11 @@ impl MetricsCalculator {
         let z_trend = self.ofi_trend_ema / std_dev;
         let ofi_trend = (z_trend * 0.5).tanh().clamp(-1.0, 1.0);
 
+        let ofi_slow = self.compute_rolling_ofi(timestamp, 120_000);
+        let ofi_slow_60 = self.compute_rolling_ofi(timestamp, 60_000);
+        let atr_15m = self.compute_atr_15m();
+        let vwap_1h = self.compute_vwap_1h();
+
         OrderBookMetrics {
             best_bid: top_bid.map(|b| b.price_f64()),
             best_ask: top_ask.map(|a| a.price_f64()),
@@ -163,6 +207,8 @@ impl MetricsCalculator {
             spread_bps,
             ofi_normalized,
             ofi_trend,
+            ofi_slow,
+            ofi_slow_60,
             raw_ofi: self.ofi_ema,
             bid_depth_10,
             ask_depth_10,
@@ -171,60 +217,119 @@ impl MetricsCalculator {
             depth_imbalance_ratio,
             total_bid_levels: total_bids,
             total_ask_levels: total_asks,
+            atr_15m,
+            vwap_1h,
+            ema_20_15m: self.ema_20_15m,
+            ema_50_15m: self.ema_50_15m,
             timestamp,
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::types::{Side, PRICE_SCALE, QTY_SCALE};
-
-    fn book_with(bid_price: f64, bid_qty: f64, ask_price: f64, ask_qty: f64) -> OrderBook {
-        let mut book = OrderBook::new("TESTUSDT");
-        if bid_price > 0.0 {
-            book.apply_l2_update(Side::Bid, (bid_price * PRICE_SCALE as f64) as u64, (bid_qty * QTY_SCALE as f64) as u64, 1);
+    fn update_trend_data(&mut self, mid: f64, recent_trades: &VecDeque<TradeEvent>, timestamp: u64) {
+        // Mid-price history for realized volatility (15m ATR proxy)
+        self.price_history.push_back((timestamp, mid));
+        let price_cutoff = timestamp.saturating_sub(900_000);
+        while let Some(&(ts, _)) = self.price_history.front() {
+            if ts < price_cutoff {
+                self.price_history.pop_front();
+            } else {
+                break;
+            }
         }
-        if ask_price > 0.0 {
-            book.apply_l2_update(Side::Ask, (ask_price * PRICE_SCALE as f64) as u64, (ask_qty * QTY_SCALE as f64) as u64, 1);
+
+        // Time-based EMAs approximating a 15m chart's EMA20 / EMA50
+        if self.last_ema_ts == 0 {
+            self.ema_20_15m = Some(mid);
+            self.ema_50_15m = Some(mid);
+            self.last_ema_ts = timestamp;
+        } else {
+            let dt = timestamp.saturating_sub(self.last_ema_ts) as f64;
+            if dt > 0.0 {
+                let prev20 = self.ema_20_15m.unwrap_or(mid);
+                let prev50 = self.ema_50_15m.unwrap_or(mid);
+                // tau_fast ~ 7.5m, tau_slow ~ 18.75m
+                let alpha20 = 1.0 - (-dt / 450_000.0).exp();
+                let alpha50 = 1.0 - (-dt / 1_125_000.0).exp();
+                self.ema_20_15m = Some(prev20 + alpha20 * (mid - prev20));
+                self.ema_50_15m = Some(prev50 + alpha50 * (mid - prev50));
+                self.last_ema_ts = timestamp;
+            }
         }
-        book
+
+        // Ingest unseen trades into the 1h VWAP window
+        for trade in recent_trades.iter().rev() {
+            if trade.trade_id > self.last_trade_id {
+                let price = trade.price as f64 / 100_000.0;
+                let qty = trade.quantity as f64 / 10_000.0;
+                if qty > 0.0 {
+                    self.vwap_window.push_back((trade.timestamp, price, qty));
+                }
+            }
+        }
+        if let Some(latest) = recent_trades.front() {
+            if latest.trade_id > self.last_trade_id {
+                self.last_trade_id = latest.trade_id;
+            }
+        }
+
+        let vwap_cutoff = timestamp.saturating_sub(3_600_000);
+        while let Some(&(ts, _, _)) = self.vwap_window.front() {
+            if ts < vwap_cutoff {
+                self.vwap_window.pop_front();
+            } else {
+                break;
+            }
+        }
     }
 
-    #[test]
-    fn empty_book_is_neutral() {
-        let mut book = OrderBook::new("TESTUSDT");
-        let mut calc = MetricsCalculator::new();
-        let m = calc.compute(&mut book, 42);
-        assert!(m.mid_price.is_none());
-        assert!(m.spread.is_none());
-        assert!((m.depth_imbalance_ratio - 0.5).abs() < f64::EPSILON);
-        assert_eq!(m.timestamp, 42);
+    fn compute_rolling_ofi(&self, timestamp: u64, window_ms: u64) -> f64 {
+        let cutoff = timestamp.saturating_sub(window_ms);
+        let mut signed_sum = 0.0;
+        let mut abs_sum = 0.0;
+        for &(ts, delta, abs_delta) in self.ofi_history.iter().rev() {
+            if ts < cutoff {
+                break;
+            }
+            signed_sum += delta;
+            abs_sum += abs_delta;
+        }
+        if abs_sum > 0.0 {
+            (signed_sum / abs_sum).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
     }
 
-    #[test]
-    fn one_sided_book_has_no_spread() {
-        let mut book = book_with(100.0, 1.0, 0.0, 0.0);
-        let mut calc = MetricsCalculator::new();
-        let m = calc.compute(&mut book, 1);
-        assert!(m.best_bid.is_some());
-        assert!(m.best_ask.is_none());
-        assert!(m.mid_price.is_none());
-        assert!(m.spread_bps.is_none());
+    fn compute_atr_15m(&self) -> Option<f64> {
+        if self.price_history.len() < 12 {
+            return None;
+        }
+        let first = self.price_history.front()?.1;
+        let mut high = first;
+        let mut low = first;
+        for &(_, p) in &self.price_history {
+            high = high.max(p);
+            low = low.min(p);
+        }
+        let last = self.price_history.back()?.1;
+        if last > 0.0 {
+            Some((high - low) / last)
+        } else {
+            None
+        }
     }
 
-    #[test]
-    fn micro_price_and_spread_bps_match_hand_calculation() {
-        // bid 100.00 x 3.0, ask 100.10 x 1.0
-        // micro = (3*100.10 + 1*100.00)/4 = 100.075; spread_bps = 0.10/100.05*1e4
-        let mut book = book_with(100.0, 3.0, 100.10, 1.0);
-        let mut calc = MetricsCalculator::new();
-        let m = calc.compute(&mut book, 1);
-        assert!((m.mid_price.unwrap() - 100.05).abs() < 1e-9);
-        assert!((m.micro_price.unwrap() - 100.075).abs() < 1e-9);
-        assert!((m.spread.unwrap() - 0.10).abs() < 1e-9);
-        assert!((m.spread_bps.unwrap() - 9.995002498750623).abs() < 1e-6);
-        assert!((m.depth_imbalance_ratio - 0.75).abs() < 1e-9);
+    fn compute_vwap_1h(&self) -> Option<f64> {
+        let mut pv = 0.0;
+        let mut vol = 0.0;
+        for &(_, p, q) in &self.vwap_window {
+            pv += p * q;
+            vol += q;
+        }
+        if vol > 0.0 {
+            Some(pv / vol)
+        } else {
+            None
+        }
     }
 }

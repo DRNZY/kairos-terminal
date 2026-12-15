@@ -9,6 +9,29 @@ pub struct TelegramNotifier {
     tx: Option<UnboundedSender<String>>,
 }
 
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn format_usd(val: f64) -> String {
+    if val >= 0.0 {
+        format!("+${:.2}", val)
+    } else {
+        format!("-${:.2}", val.abs())
+    }
+}
+
+fn format_pct(val: f64) -> String {
+    if val >= 0.0 {
+        format!("+{:.2}%", val)
+    } else {
+        format!("-{:.2}%", val.abs())
+    }
+}
+
 impl TelegramNotifier {
     pub fn new() -> Self {
         let bot_token = std::env::var("TELEGRAM_BOT_TOKEN").ok();
@@ -32,7 +55,7 @@ impl TelegramNotifier {
                         let params = [
                             ("chat_id", target_chat.as_str()),
                             ("text", msg.as_str()),
-                            ("parse_mode", "Markdown"),
+                            ("parse_mode", "HTML"),
                         ];
 
                         match client.post(&api_url).form(&params).send().await {
@@ -58,100 +81,164 @@ impl TelegramNotifier {
         }
     }
 
-    /// Startup notification confirming capital baseline, self-improving engine, and 1-hour report interval.
-    pub fn notify_online(&self, pairs: &[&str], initial_balance: f64) {
+    /// Startup notification confirming live portfolio status, monitored pairs, and configuration.
+    pub fn notify_online(&self, pairs: &[&str], summary: &PaperPortfolioSummary) {
         let pairs_str = pairs.join(", ");
+        let total_ret_pct = if summary.initial_balance > 0.0 {
+            (summary.total_realized_pnl / summary.initial_balance) * 100.0
+        } else {
+            0.0
+        };
+        let total_losses = summary.losing_trades;
+
         let text = format!(
-            "💎 *KAIROS ENGINE ONLINE: CAPITAL BASELINE*\n\
-             ─────────────────────────\n\
-             • *Monitored Pairs:* {pairs_str}\n\
-             • *Starting Capital:* `${initial_balance:.2}` USDT\n\
-             • *Execution Mode:* Self-Improving Adaptive OFI Momentum\n\
-             • *Order Types:* Post-Only Limit (Maker) / Emergency SL (Taker)\n\
-             • *Compounding Multiplier:* 1.00x Flat Sizing Locked\n\
-             • *Telegram Schedule:* Hourly Concise P&L Reports (0 Spam)\n\
-             • *Dashboard:* `http://localhost:3000`\n\
-             • *Engine Status:* Synchronized with Binance Spot L2",
+            "🟢 <b>KAIROS ENGINE ONLINE</b>\n\n\
+             <b>PORTFOLIO STATUS</b>\n\
+             • Total Equity: <b>${:.2} USDT</b> (Cash: ${:.2})\n\
+             • Realized P&L: <code>{} ({})</code>\n\
+             • Performance: <b>{:.1}% WR</b> ({}W · {}L · {} total)\n\n\
+             <b>SYSTEM CONFIGURATION</b>\n\
+             • Pairs: <code>{}</code>\n\
+             • Strategy: Smoothed OFI + 1h Trend Gate + Two-Stage Exit\n\
+             • Sizing: <b>1.00x FLAT</b> · Validation Lock: <b>{}/{}</b> trades\n\
+             • Schedule: Hourly Status Reports (0 Spam)\n\
+             • Telemetry: <code>http://localhost:3000</code>\n\n\
+             <i>Synchronized with Binance Spot L2 Order Flow</i>",
+            summary.total_equity,
+            summary.available_cash,
+            format_usd(summary.total_realized_pnl),
+            format_pct(total_ret_pct),
+            summary.win_rate,
+            summary.winning_trades,
+            total_losses,
+            summary.total_trades,
+            escape_html(&pairs_str),
+            summary.validation_trades,
+            summary.validation_target
         );
         self.send_async(text);
     }
 
-    /// Concise hourly P&L and self-improvement report sent every 60 minutes.
+    /// Clean, high-density hourly P&L and adaptive metrics report.
     pub fn notify_hourly_report(&self, summary: &PaperPortfolioSummary, hourly_delta_pnl: f64) {
-        let pnl_sign = if summary.total_realized_pnl >= 0.0 { "+" } else { "" };
-        let hourly_sign = if hourly_delta_pnl >= 0.0 { "+" } else { "" };
-        let total_ret_pct = (summary.total_realized_pnl / summary.initial_balance) * 100.0;
-        let hourly_ret_pct = (hourly_delta_pnl / summary.initial_balance) * 100.0;
-
-        let open_positions_text = if summary.positions.is_empty() {
-            "  └ None (Scanning flow)".to_string()
+        let total_ret_pct = if summary.initial_balance > 0.0 {
+            (summary.total_realized_pnl / summary.initial_balance) * 100.0
         } else {
-            summary
+            0.0
+        };
+        let hourly_ret_pct = if summary.initial_balance > 0.0 {
+            (hourly_delta_pnl / summary.initial_balance) * 100.0
+        } else {
+            0.0
+        };
+        let total_losses = summary.losing_trades;
+        let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+        let cooldown_str = if summary.cooldowns.is_empty() {
+            "None".to_string()
+        } else {
+            let mut parts = Vec::new();
+            for (sym, until) in &summary.cooldowns {
+                let remaining_mins = until.saturating_sub(now_ms) / 60_000;
+                parts.push(format!("{} {}m", sym, remaining_mins));
+            }
+            parts.join(", ")
+        };
+        let corr_str = if summary.correlation_cap_active {
+            "ACTIVE"
+        } else {
+            "OK"
+        };
+
+        let (pos_header, open_positions_text) = if summary.positions.is_empty() {
+            ("<b>OPEN POSITIONS</b>".to_string(), "• <i>None (Scanning order flow)</i>".to_string())
+        } else {
+            let count = summary.positions.len();
+            let header = format!("<b>OPEN POSITIONS ({})</b>", count);
+            let lines = summary
                 .positions
                 .iter()
                 .map(|p| {
                     let side_str = if p.side == crate::engine::types::Side::Bid { "LONG" } else { "SHORT" };
-                    let ret_sign = if p.unrealized_pnl >= 0.0 { "+" } else { "" };
+                    let price_fmt = if p.entry_price < 1.0 {
+                        format!("${:.4}", p.entry_price)
+                    } else {
+                        format!("${:.2}", p.entry_price)
+                    };
                     format!(
-                        "  └ *{}* {} [{}]: ${:.4} (uPnL: {}${:.2} / {}{:.2}%)",
-                        p.symbol, side_str, p.order_type, p.entry_price, ret_sign, p.unrealized_pnl, ret_sign, p.return_pct * 100.0
+                        "• <b>{}</b> {} @ <code>{}</code> ∙ uPnL: <code>{} ({})</code>",
+                        escape_html(&p.symbol),
+                        side_str,
+                        price_fmt,
+                        format_usd(p.unrealized_pnl),
+                        format_pct(p.return_pct * 100.0)
                     )
                 })
                 .collect::<Vec<_>>()
-                .join("\n")
+                .join("\n");
+            (header, lines)
         };
 
-        let payoff_ratio = if summary.avg_loss > 0.0 {
-            summary.avg_win / summary.avg_loss
+        let last_trade_str = if summary.last_trade_ts > 0 {
+            chrono::DateTime::from_timestamp_millis(summary.last_trade_ts as i64)
+                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                .unwrap_or_else(|| format!("{}ms", summary.last_trade_ts))
         } else {
-            0.0
+            "None".to_string()
         };
 
         let text = format!(
-            "📊 *KAIROS HOURLY P&L & ADAPTIVE REPORT*\n\
-             ─────────────────────────\n\
-             • *Total Equity:* `${:.2}` USDT\n\
-             • *Available Cash:* `${:.2}` USDT\n\
-             • *Realized P&L (Total):* `{pnl_sign}${:.2}` (`{pnl_sign}{:.2}%`)\n\
-             • *Hourly Delta P&L:* `{hourly_sign}${:.2}` (`{hourly_sign}{:.2}%`)\n\
-             • *Unrealized P&L:* `${:+.2}` USDT\n\
-             ─────────────────────────\n\
-             • *Trade Stats:* {} total | {} wins | *{:.1}% win rate*\n\
-             • *Profit Factor:* `{:.2}` | *Payoff Ratio:* `{:.2}x`\n\
-             • *Avg Win:* `+${:.2}` | *Avg Loss:* `-${:.2}`\n\
-             • *Total Fees Paid:* `${:.2}` USDT\n\
-             ─────────────────────────\n\
-             • *Adaptive AI Regime:* `{}`\n\
-             • *Execution Parameters:*\n\
-               ├ Dynamic TP: `+{:.2}%` (Limit Maker)\n\
-               ├ Dynamic SL: `{:.2}%` (Market Taker)\n\
-               ├ Flow OFI Hurdle: `{:.2}`\n\
-               └ Compounding Scale: `{:.2}x` (Flat Locked)\n\
-             ─────────────────────────\n\
-             • *Open Risk Positions:*\n\
+            "⚡ <b>KAIROS</b> ∙ <b>HOURLY REPORT</b>\n\n\
+             <b>PORTFOLIO</b>\n\
+             • Equity: <b>${:.2} USDT</b> (Cash: ${:.2})\n\
+             • Realized P&L: <code>{} ({})</code>\n\
+             • 1h Delta: <code>{} ({})</code>\n\
+             • Unrealized P&L: <code>{}</code>\n\n\
+             <b>PERFORMANCE</b>\n\
+             • Win Rate: <b>{:.1}%</b> ({}W · {}L · {} total)\n\
+             • Profit Factor: <code>{:.2}</code> · Payoff: <code>{:.2}</code>\n\
+             • Avg Win / Loss: <code>{}</code> / <code>{}</code>\n\
+             • Avg Hold: <code>{}s</code> · Fees: <code>${:.2}</code>\n\
+             • AI Regime: <code>{}</code>\n\
+             • Last Trade: <code>{}</code>\n\
+             • Feed Latency: <code>{}s</code>\n\n\
+             <b>EXECUTION QUALITY</b>\n\
+             • Validation: <code>{}/{}</code> · Sizing: <code>1.00x FLAT</code>\n\
+             • Cooldowns: <code>{}</code> · Corr Cap: <code>{}</code>\n\n\
+             <b>ADAPTIVE CONTROLS</b>\n\
+             • Dynamic TP / SL: <code>+{:.2}%</code> / <code>{:.2}%</code>\n\
+             • OFI Hurdle: <code>{:.2}</code> ∙ Sizing: <code>{:.2}x</code>\n\n\
              {}\n\
-             ─────────────────────────\n\
-             • *Time:* `{}`",
+             {}\n\n\
+             <i>{}</i>",
             summary.total_equity,
             summary.available_cash,
-            summary.total_realized_pnl,
-            total_ret_pct,
-            hourly_delta_pnl,
-            hourly_ret_pct,
-            summary.total_unrealized_pnl,
-            summary.total_trades,
-            summary.winning_trades,
+            format_usd(summary.total_realized_pnl),
+            format_pct(total_ret_pct),
+            format_usd(hourly_delta_pnl),
+            format_pct(hourly_ret_pct),
+            format_usd(summary.total_unrealized_pnl),
             summary.win_rate,
+            summary.winning_trades,
+            total_losses,
+            summary.total_trades,
             summary.profit_factor,
-            payoff_ratio,
-            summary.avg_win,
-            summary.avg_loss,
+            summary.payoff_ratio,
+            format_usd(summary.avg_win_usd),
+            format_usd(summary.avg_loss_usd),
+            summary.avg_hold_seconds,
             summary.total_fees_paid,
-            summary.adaptive_regime,
+            escape_html(&summary.adaptive_regime),
+            escape_html(&last_trade_str),
+            summary.last_tick_age_sec,
+            summary.validation_trades,
+            summary.validation_target,
+            escape_html(&cooldown_str),
+            corr_str,
             summary.dynamic_tp_pct * 100.0,
             summary.dynamic_sl_pct * 100.0,
             summary.dynamic_ofi_threshold,
             summary.compounding_multiplier,
+            pos_header,
             open_positions_text,
             chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
         );

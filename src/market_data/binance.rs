@@ -1,5 +1,5 @@
 use std::time::Duration;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::Client as HttpClient;
 use tokio::sync::mpsc::Sender;
 use tokio::time::sleep;
@@ -22,7 +22,7 @@ impl BinanceIngestor {
             symbols,
             event_tx,
             http_client: HttpClient::builder()
-                .timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(8))
                 .build()
                 .unwrap_or_default(),
         }
@@ -64,25 +64,42 @@ impl BinanceIngestor {
                             message: "Connected to Binance Live Multi-Stream".into(),
                         }).await;
 
-                        // Fetch initial snapshots for all supported symbols concurrently
-                        for sym in &self.symbols {
-                            let snapshot_tx = self.event_tx.clone();
-                            let client = self.http_client.clone();
-                            let sym_clone = sym.clone();
-                            tokio::spawn(async move {
-                                sleep(Duration::from_millis(150)).await;
-                                Self::fetch_and_dispatch_snapshot(&client, &sym_clone, snapshot_tx).await;
-                            });
-                        }
+                        // Staggered initial snapshots for supported symbols to avoid bursting Pi Zero CPU/network
+                        let symbols = self.symbols.clone();
+                        let snapshot_tx = self.event_tx.clone();
+                        let client = self.http_client.clone();
+                        tokio::spawn(async move {
+                            for sym in symbols {
+                                sleep(Duration::from_millis(300)).await;
+                                Self::fetch_and_dispatch_snapshot(&client, &sym, snapshot_tx.clone()).await;
+                            }
+                        });
 
                         // Read incoming WS messages
-                        let (_, mut read) = ws_stream.split();
-                        while let Some(msg_res) = read.next().await {
+                        let (mut write, mut read) = ws_stream.split();
+                        loop {
+                            let msg_res = match tokio::time::timeout(Duration::from_secs(25), read.next()).await {
+                                Ok(Some(msg)) => msg,
+                                Ok(None) => {
+                                    warn!("Binance WebSocket stream reached EOF");
+                                    break;
+                                }
+                                Err(_) => {
+                                    warn!("Binance WebSocket read timed out after 25s");
+                                    break;
+                                }
+                            };
+
                             match msg_res {
                                 Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
                                     self.process_ws_message(&text).await;
                                 }
-                                Ok(tokio_tungstenite::tungstenite::Message::Ping(_)) => {}
+                                Ok(tokio_tungstenite::tungstenite::Message::Ping(payload)) => {
+                                    if let Err(e) = write.send(tokio_tungstenite::tungstenite::Message::Pong(payload)).await {
+                                        warn!("Failed to send Pong to Binance: {}", e);
+                                        break;
+                                    }
+                                }
                                 Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => {
                                     warn!("Binance WebSocket sent Close frame");
                                     break;
@@ -98,12 +115,6 @@ impl BinanceIngestor {
                     Err(e) => {
                         failed_attempts += 1;
                         error!("Failed to connect to Binance WebSocket: {}. Attempt {}", e, failed_attempts);
-
-                        if failed_attempts >= 3 {
-                            warn!("Activating synthetic multi-asset orderbook simulation engine...");
-                            self.run_synthetic_generator().await;
-                            return;
-                        }
                     }
                 }
 
@@ -166,133 +177,62 @@ impl BinanceIngestor {
 
     async fn fetch_and_dispatch_snapshot(client: &HttpClient, symbol: &str, event_tx: Sender<MarketEvent>) {
         let rest_url = format!("https://api.binance.com/api/v3/depth?symbol={}&limit=1000", symbol);
-        info!("Fetching depth snapshot from Binance REST: {}", rest_url);
-        match client.get(&rest_url).send().await {
-            Ok(resp) => {
-                if let Ok(snapshot) = resp.json::<BinanceRestDepth>().await {
-                    let parsed_bids = parse_level_tuples(&snapshot.bids);
-                    let parsed_asks = parse_level_tuples(&snapshot.asks);
-                    let now = chrono::Utc::now().timestamp_millis() as u64;
+        let max_retries = 3;
+        let mut delay = Duration::from_millis(500);
 
-                    info!(
-                        "Snapshot fetched successfully: symbol={}, lastUpdateId={}, bids={}, asks={}",
-                        symbol,
-                        snapshot.last_update_id,
-                        parsed_bids.len(),
-                        parsed_asks.len()
-                    );
+        for attempt in 1..=max_retries {
+            info!("Fetching depth snapshot from Binance REST (attempt {}/{}): {}", attempt, max_retries, rest_url);
+            match client.get(&rest_url).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        match resp.json::<BinanceRestDepth>().await {
+                            Ok(snapshot) => {
+                                let parsed_bids = parse_level_tuples(&snapshot.bids);
+                                let parsed_asks = parse_level_tuples(&snapshot.asks);
+                                let now = chrono::Utc::now().timestamp_millis() as u64;
 
-                    let _ = event_tx.send(MarketEvent::Snapshot {
-                        symbol: symbol.to_string(),
-                        last_update_id: snapshot.last_update_id,
-                        bids: parsed_bids,
-                        asks: parsed_asks,
-                        timestamp: now,
-                    }).await;
-                } else {
-                    error!("Failed to deserialize Binance depth snapshot JSON for {}", symbol);
+                                info!(
+                                    "Snapshot fetched successfully: symbol={}, lastUpdateId={}, bids={}, asks={}",
+                                    symbol,
+                                    snapshot.last_update_id,
+                                    parsed_bids.len(),
+                                    parsed_asks.len()
+                                );
+
+                                let _ = event_tx.send(MarketEvent::Snapshot {
+                                    symbol: symbol.to_string(),
+                                    last_update_id: snapshot.last_update_id,
+                                    bids: parsed_bids,
+                                    asks: parsed_asks,
+                                    timestamp: now,
+                                }).await;
+                                return;
+                            }
+                            Err(e) => {
+                                error!("Failed to deserialize Binance depth snapshot JSON for {}: {}", symbol, e);
+                            }
+                        }
+                    } else if status.as_u16() == 429 || status.as_u16() == 418 {
+                        warn!("Binance rate limit triggered (status {}), backing off for {:?}", status, delay * 2);
+                        sleep(delay * 2).await;
+                    } else {
+                        error!("Binance REST returned error status {} for {}", status, symbol);
+                    }
+                }
+                Err(e) => {
+                    error!("Error fetching depth snapshot from REST for {} (attempt {}): {}", symbol, attempt, e);
                 }
             }
-            Err(e) => {
-                error!("Error fetching depth snapshot from REST for {}: {}", symbol, e);
+
+            if attempt < max_retries {
+                sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(4));
             }
         }
+        error!("Exhausted all {} attempts fetching depth snapshot for {}", max_retries, symbol);
     }
 
-    /// Autonomous high-frequency multi-asset simulation fallback.
-    async fn run_synthetic_generator(&self) {
-        let _ = self.event_tx.send(MarketEvent::ConnectionStatus {
-            symbol: None,
-            connected: true,
-            message: "Simulation Mode: Autonomous Multi-Asset Engine".into(),
-        }).await;
-
-        let now = chrono::Utc::now().timestamp_millis() as u64;
-
-        // Base prices for symbols in 100_000 ticks ($0.00001 precision)
-        let asset_bases: [(&str, u64); 4] = [
-            ("BTCUSDT", 76_500 * 100_000),
-            ("ETHUSDT", 2_230 * 100_000),
-            ("SOLUSDT", 95 * 100_000),
-            ("DOGEUSDT", 15_200), // $0.15200
-        ];
-
-        for (sym, base_p) in &asset_bases {
-            let mut bids = Vec::new();
-            let mut asks = Vec::new();
-            let step = (base_p / 1000).max(10);
-            for i in 1..=100 {
-                let p_bid = base_p.saturating_sub(i * step);
-                let p_ask = base_p.saturating_add(i * step);
-                let q_bid = 10_000 + (i * 1234) % 80_000;
-                let q_ask = 10_000 + (i * 1543) % 80_000;
-                bids.push((p_bid, q_bid));
-                asks.push((p_ask, q_ask));
-            }
-
-            let _ = self.event_tx.send(MarketEvent::Snapshot {
-                symbol: sym.to_string(),
-                last_update_id: 1000,
-                bids,
-                asks,
-                timestamp: now,
-            }).await;
-        }
-
-        let mut seq = 1001;
-        let mut trade_id = 1;
-
-        loop {
-            sleep(Duration::from_millis(50)).await;
-            let ts = chrono::Utc::now().timestamp_millis() as u64;
-
-            for (sym, base_p) in &asset_bases {
-                let step = (base_p / 1000).max(10);
-                let jitter: i64 = (ts % 7) as i64 - 3;
-                let mid = (*base_p as i64 + jitter * (step as i64)).max(100) as u64;
-
-                let mut delta_bids = Vec::new();
-                let mut delta_asks = Vec::new();
-
-                for i in 1..=10 {
-                    let p_bid = mid.saturating_sub(i * step);
-                    let p_ask = mid.saturating_add(i * step);
-                    let q_bid = 10_000 + ((ts + i * 37) % 50_000);
-                    let q_ask = 10_000 + ((ts + i * 53) % 50_000);
-                    delta_bids.push((p_bid, q_bid));
-                    delta_asks.push((p_ask, q_ask));
-                }
-
-                let _ = self.event_tx.send(MarketEvent::DepthDelta {
-                    symbol: sym.to_string(),
-                    first_update_id: seq,
-                    final_update_id: seq,
-                    bids: delta_bids,
-                    asks: delta_asks,
-                    timestamp: ts,
-                }).await;
-
-                if ts.is_multiple_of(3) {
-                    trade_id += 1;
-                    let is_sell = ts.is_multiple_of(2);
-                    let trade_p = if is_sell { mid.saturating_sub(step) } else { mid.saturating_add(step) };
-                    let trade_q = 10_000 + (ts % 20_000);
-                    let _ = self.event_tx.send(MarketEvent::Trade {
-                        symbol: sym.to_string(),
-                        trade: TradeEvent {
-                            symbol: sym.to_string(),
-                            trade_id,
-                            price: trade_p,
-                            quantity: trade_q,
-                            is_buyer_maker: is_sell,
-                            timestamp: ts,
-                        },
-                    }).await;
-                }
-            }
-            seq += 1;
-        }
-    }
 }
 
 fn parse_level_tuples(raw_levels: &[[String; 2]]) -> Vec<(u64, u64)> {
