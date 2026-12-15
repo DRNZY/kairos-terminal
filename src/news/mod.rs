@@ -6,6 +6,7 @@
 
 pub mod keywords;
 pub mod react;
+pub mod ingest;
 
 pub use keywords::{Group, Hit, KeywordDb, Stats};
 pub use react::{reaction_for, Action, NewsBreaker};

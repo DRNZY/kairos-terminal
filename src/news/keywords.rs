@@ -218,7 +218,7 @@ impl KeywordDb {
         let mut hits: Vec<Hit> = ac
             .find_overlapping_iter(text)
             .map(|m| {
-                let id = m.pattern_id();
+                let id = m.pattern().as_usize();
                 Hit {
                     group: self.groups[id],
                     keyword: self.patterns[id].clone(),
@@ -307,7 +307,7 @@ mod tests {
         let text = "SEC sues exchange after exploit drains bridge";
         for h in &hits {
             assert_eq!(
-                &text[h.start..h.start + h.keyword.len()].to_lowercase(),
+                text[h.start..h.start + h.keyword.len()].to_lowercase(),
                 h.keyword,
                 "hit {h:?}"
             );

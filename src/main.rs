@@ -2,6 +2,7 @@
 
 mod engine;
 mod market_data;
+mod news;
 mod notifier;
 mod server;
 mod trading;
@@ -104,6 +105,13 @@ async fn main() {
 
     let filters = trading::filters::fetch_filters(&symbols).await;
     let mut paper_trader = PaperTrader::load_or_new(filters);
+
+    // Defensive news circuit breaker: fail-closed until the corpus loads.
+    let (news_tx, news_rx) =
+        tokio::sync::watch::channel(news::ingest::NewsDirective::fail_closed());
+    let corpus_path = std::env::var("NEWS_KEYWORDS_PATH")
+        .unwrap_or_else(|_| "news-corpus/keywords.txt".to_string());
+    tokio::spawn(news::ingest::run_ingest(corpus_path, news_tx));
     let boot_now = chrono::Utc::now().timestamp_millis() as u64;
     let initial_portfolio = paper_trader.summary(boot_now);
 
@@ -237,6 +245,14 @@ async fn main() {
                 }
 
                 let now = chrono::Utc::now().timestamp_millis() as u64;
+
+                // Refresh external (news) circuit-breaker gates before entries.
+                let directive = news_rx.borrow().clone();
+                paper_trader.set_external_halt(directive.halt_entries);
+                for sym in &symbols {
+                    paper_trader.set_symbol_blocked(sym, directive.blocked_symbols.contains(sym));
+                }
+
                 let mut symbols_dto: HashMap<String, SymbolMarketDto> = HashMap::new();
 
                 for sym in &symbols {
