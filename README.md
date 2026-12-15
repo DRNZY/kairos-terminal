@@ -1,9 +1,8 @@
 # KAIROS // L2 market intelligence engine
 
-<p>
 ![Rust](https://img.shields.io/badge/-Rust-16A34A?style=for-the-badge&logo=rust&logoColor=white&labelColor=000000)
 ![Tokio](https://img.shields.io/badge/-Tokio-16A34A?style=for-the-badge&logo=tokio&logoColor=white&labelColor=000000)
-</p>
+
 
 
 KAIROS is a low-latency market intelligence and order book reconstruction engine written in Rust. It connects concurrently to Binance Spot L2 market data feeds, maintains lock-free in-memory orderbooks with integer-based tick precision, computes real-time Order Flow Imbalance (OFI), and runs an adaptive, self-improving paper execution strategy.
