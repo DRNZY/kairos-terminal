@@ -84,6 +84,90 @@ pub fn signal_since_elapsed(since_ms: Option<u64>, now: u64) -> Option<u64> {
     since_ms.map(|s| now.saturating_sub(s))
 }
 
+/// Signal conjunction, deliberately WITHOUT the depth ratio: standing-book
+/// imbalance sat at 0.11-0.24 for days while trade-flow OFI was buy-side,
+/// starving entries entirely (0 placements in 24h post-NEW2). Depth is
+/// still counted in GateCounters for observability.
+pub fn eval_signal(
+    volatility_ok: bool,
+    long_trend: bool,
+    short_trend: bool,
+    ofi_slow: f64,
+    thresh: f64,
+    ofi_trend: f64,
+    micro_skew: f64,
+    cvd_ratio: f64,
+) -> (bool, bool) {
+    let bullish = volatility_ok
+        && long_trend
+        && ofi_slow >= thresh
+        && ofi_trend >= 0.015
+        && micro_skew >= 0.0
+        && cvd_ratio >= -0.05;
+    let bearish = volatility_ok
+        && short_trend
+        && ofi_slow <= -thresh
+        && ofi_trend <= -0.015
+        && micro_skew <= 0.0
+        && cvd_ratio <= 0.05;
+    (bullish, bearish)
+}
+
+/// Gap budget for signal persistence: a false tick no longer resets the
+/// 30s clock unless the signal has been absent for longer than this.
+pub const PERSIST_GRACE_MS: u64 = 5_000;
+
+/// One persistence step. Returns (new_since, new_last_true, passed).
+pub fn persist_update(since: Option<u64>, last_true: u64, active: bool, now: u64) -> (Option<u64>, u64, bool) {
+    if active {
+        let start = since.unwrap_or(now);
+        (Some(start), now, now.saturating_sub(start) >= SIGNAL_PERSIST_MS)
+    } else if since.is_some() && now.saturating_sub(last_true) <= PERSIST_GRACE_MS {
+        (since, last_true, false)
+    } else {
+        (None, last_true, false)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct GateCounters {
+    pub evals: u64,
+    pub fee: u64,
+    pub trend: u64,
+    pub ofi: u64,
+    pub ofi_trend: u64,
+    pub skew: u64,
+    pub cvd: u64,
+    pub depth: u64,
+    pub full_long: u64,
+    pub full_short: u64,
+    pub ext_blocked: u64,
+}
+
+impl GateCounters {
+    /// components: [fee, trend, ofi, ofi_trend, skew, cvd] pass flags this tick.
+    pub fn record(&mut self, components: [bool; 6], depth_pass: bool, bull: bool, bear: bool) {
+        self.evals += 1;
+        if components[0] { self.fee += 1; }
+        if components[1] { self.trend += 1; }
+        if components[2] { self.ofi += 1; }
+        if components[3] { self.ofi_trend += 1; }
+        if components[4] { self.skew += 1; }
+        if components[5] { self.cvd += 1; }
+        if depth_pass { self.depth += 1; }
+        if bull { self.full_long += 1; }
+        if bear { self.full_short += 1; }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct SignalTrack {
+    long_since: Option<u64>,
+    long_last: u64,
+    short_since: Option<u64>,
+    short_last: u64,
+}
+
 /// Exit fee split: take-profits execute maker (post-only at target), protective
 /// exits (SL/BE/time) execute taker so a fast move cannot skip the fill.
 pub fn exit_fee_rate(reason: &str) -> f64 {
@@ -217,7 +301,9 @@ pub struct PaperTrader {
     pub positions: HashMap<String, Position>,
     pub closed_trades: VecDeque<ClosedTrade>,
     pub total_realized_pnl: f64,
-    signal_trackers: HashMap<String, (Option<u64>, Option<u64>)>,
+    signal_trackers: HashMap<String, SignalTrack>,
+    gate_counters: HashMap<String, GateCounters>,
+    next_gate_log_ms: u64,
     last_exit_time: HashMap<String, u64>,
     pub last_trade_ts: u64,
 
@@ -262,6 +348,8 @@ impl Default for PaperTrader {
             closed_trades: VecDeque::with_capacity(300),
             total_realized_pnl: 0.0,
             signal_trackers: HashMap::new(),
+            gate_counters: HashMap::new(),
+            next_gate_log_ms: 0,
             last_exit_time: HashMap::new(),
             last_trade_ts: 0,
             adaptive_regime: "HIGH_ALPHA_CONVICTION".to_string(),
@@ -332,6 +420,8 @@ impl PaperTrader {
                         closed_trades: trades_deque,
                         total_realized_pnl: saved.total_realized_pnl,
                         signal_trackers: HashMap::new(),
+            gate_counters: HashMap::new(),
+            next_gate_log_ms: 0,
                         last_exit_time: HashMap::new(),
                         last_trade_ts: last_ts,
                         adaptive_regime: if saved.adaptive_regime == "HYPER_COMPOUNDING" {
@@ -431,6 +521,8 @@ impl PaperTrader {
             *v = 1.0;
         }
         self.signal_trackers.clear();
+        self.gate_counters.clear();
+        self.next_gate_log_ms = 0;
         self.last_exit_time.clear();
         self.pending_entries.clear();
         self.pair_stopouts.clear();
@@ -830,6 +922,7 @@ impl PaperTrader {
             GovernorAction::Continue => {}
         }
         if self.entry_blocked_externally(symbol) {
+            self.gate_counters.entry(symbol.to_string()).or_default().ext_blocked += 1;
             return None;
         }
 
@@ -852,12 +945,12 @@ impl PaperTrader {
 
         let volatility_ok = fee_gate_ok(metrics.atr_15m.unwrap_or(0.0), spread_bps);
         let long_trend = if let Some(vwap) = metrics.vwap_1h {
-            mid > vwap * 1.001
+            mid > vwap * 1.0005
         } else {
             metrics.ema_20_15m.unwrap_or(mid) > metrics.ema_50_15m.unwrap_or(mid)
         };
         let short_trend = if let Some(vwap) = metrics.vwap_1h {
-            mid < vwap * 0.999
+            mid < vwap * 0.9995
         } else {
             metrics.ema_20_15m.unwrap_or(mid) < metrics.ema_50_15m.unwrap_or(mid)
         };
@@ -885,49 +978,60 @@ impl PaperTrader {
             0.0
         };
 
-        let is_bullish = volatility_ok
-            && long_trend
-            && ofi_slow >= thresh
-            && ofi_trend >= 0.015
-            && depth_ratio >= 0.52
-            && micro_skew >= 0.0
-            && cvd_ratio >= -0.05;
-        let is_bearish = volatility_ok
-            && short_trend
-            && ofi_slow <= -thresh
-            && ofi_trend <= -0.015
-            && depth_ratio <= 0.48
-            && micro_skew <= 0.0
-            && cvd_ratio <= 0.05;
+        let (is_bullish, is_bearish) = eval_signal(
+            volatility_ok, long_trend, short_trend, ofi_slow, thresh, ofi_trend, micro_skew, cvd_ratio,
+        );
 
-        let tracker = self.signal_trackers.entry(symbol.to_string()).or_insert((None, None));
-        if is_bullish {
-            tracker.1 = None;
-            match signal_persisted(tracker.0, now, SIGNAL_PERSIST_MS) {
-                None => tracker.0 = Some(now),
-                Some(start) => {
-                    if signal_since_elapsed(Some(start), now).unwrap_or(0) >= SIGNAL_PERSIST_MS {
-                        tracker.0 = None;
-                        return self.place_pending_entry(symbol, Side::Bid, metrics, now);
-                    }
-                    tracker.0 = Some(start);
+        {
+            let counters = self.gate_counters.entry(symbol.to_string()).or_default();
+            counters.record(
+                [
+                    volatility_ok,
+                    long_trend || short_trend,
+                    ofi_slow.abs() >= thresh,
+                    (long_trend && ofi_trend >= 0.015) || (short_trend && ofi_trend <= -0.015),
+                    (long_trend && micro_skew >= 0.0) || (short_trend && micro_skew <= 0.0),
+                    (long_trend && cvd_ratio >= -0.05) || (short_trend && cvd_ratio <= 0.05),
+                ],
+                depth_ratio >= 0.52 || depth_ratio <= 0.48,
+                is_bullish,
+                is_bearish,
+            );
+        }
+        if self.next_gate_log_ms == 0 {
+            self.next_gate_log_ms = now + 300_000;
+        } else if now >= self.next_gate_log_ms {
+            self.next_gate_log_ms = now + 300_000;
+            let mut syms: Vec<&String> = self.gate_counters.keys().collect();
+            syms.sort();
+            for sym in syms {
+                let c = &self.gate_counters[sym];
+                if c.evals > 0 || c.ext_blocked > 0 {
+                    info!(
+                        "📊 GATE STATS {} evals={} fee={} trend={} ofi={} ofi_trend={} skew={} cvd={} depth={} long={} short={} ext_blocked={}",
+                        sym, c.evals, c.fee, c.trend, c.ofi, c.ofi_trend, c.skew, c.cvd, c.depth,
+                        c.full_long, c.full_short, c.ext_blocked
+                    );
                 }
             }
-        } else if is_bearish {
-            tracker.0 = None;
-            match signal_persisted(tracker.1, now, SIGNAL_PERSIST_MS) {
-                None => tracker.1 = Some(now),
-                Some(start) => {
-                    if signal_since_elapsed(Some(start), now).unwrap_or(0) >= SIGNAL_PERSIST_MS {
-                        tracker.1 = None;
-                        return self.place_pending_entry(symbol, Side::Ask, metrics, now);
-                    }
-                    tracker.1 = Some(start);
-                }
-            }
-        } else {
-            tracker.0 = None;
-            tracker.1 = None;
+            self.gate_counters.clear();
+        }
+
+        let (long_pass, short_pass) = {
+            let tracker = self.signal_trackers.entry(symbol.to_string()).or_default();
+            let (ls, ll, lp) = persist_update(tracker.long_since, tracker.long_last, is_bullish, now);
+            tracker.long_since = ls;
+            tracker.long_last = ll;
+            let (ss, sl, sp) = persist_update(tracker.short_since, tracker.short_last, is_bearish, now);
+            tracker.short_since = ss;
+            tracker.short_last = sl;
+            (lp, sp)
+        };
+        if long_pass {
+            return self.place_pending_entry(symbol, Side::Bid, metrics, now);
+        }
+        if short_pass {
+            return self.place_pending_entry(symbol, Side::Ask, metrics, now);
         }
 
         None
@@ -1763,5 +1867,77 @@ mod governor_tests {
     #[test]
     fn healthy_book_continues() {
         assert_eq!(governor_action(99.0, 100.0, 0, 1_000), GovernorAction::Continue);
+    }
+}
+
+#[cfg(test)]
+mod gate_fix_tests {
+    use super::*;
+
+    #[test]
+    fn bullish_requires_core_conditions_without_depth() {
+        // All core conditions pass -> bullish (depth is no longer a gate:
+        // live books sat at ratio 0.11-0.24 for days while OFI flow was buy-side).
+        let (bull, bear) = eval_signal(true, true, false, 0.45, 0.40, 0.03, 0.1, 0.02);
+        assert!(bull);
+        assert!(!bear);
+        let (bull2, bear2) = eval_signal(true, false, true, -0.45, 0.40, -0.03, -0.1, -0.02);
+        assert!(!bull2);
+        assert!(bear2);
+    }
+
+    #[test]
+    fn each_core_condition_can_veto() {
+        // fee gate off
+        assert!(!eval_signal(false, true, false, 0.45, 0.40, 0.03, 0.1, 0.02).0);
+        // trend off
+        assert!(!eval_signal(true, false, false, 0.45, 0.40, 0.03, 0.1, 0.02).0);
+        // OFI below hurdle
+        assert!(!eval_signal(true, true, false, 0.39, 0.40, 0.03, 0.1, 0.02).0);
+        // OFI trend weak
+        assert!(!eval_signal(true, true, false, 0.45, 0.40, 0.01, 0.1, 0.02).0);
+        // micro skew against
+        assert!(!eval_signal(true, true, false, 0.45, 0.40, 0.03, -0.1, 0.02).0);
+        // CVD deeply against
+        assert!(!eval_signal(true, true, false, 0.45, 0.40, 0.03, 0.1, -0.20).0);
+    }
+
+    #[test]
+    fn persistence_tolerates_short_gaps_but_resets_after_grace() {
+        // first true tick starts the clock
+        let (since, last, pass) = persist_update(None, 0, true, 1_000);
+        assert_eq!(since, Some(1_000));
+        assert_eq!(last, 1_000);
+        assert!(!pass);
+        // false tick 3s later: within 5s grace, clock survives
+        let (since2, last2, pass2) = persist_update(since, last, false, 4_000);
+        assert_eq!(since2, Some(1_000));
+        assert_eq!(last2, 1_000);
+        assert!(!pass2);
+        // true again at 20s: still accumulating, not yet passed
+        let (since3, last3, pass3) = persist_update(since2, last2, true, 20_000);
+        assert_eq!(since3, Some(1_000));
+        assert!(!pass3);
+        // true at 31s: 30s persistence reached despite the earlier gap
+        let (_, _, pass4) = persist_update(since3, last3, true, 31_000);
+        assert!(pass4);
+        // false for >5s: clock resets
+        let (since5, _, _) = persist_update(Some(1_000), 1_000, false, 7_000);
+        assert_eq!(since5, None);
+    }
+
+    #[test]
+    fn gate_counters_record_components() {
+        let mut c = GateCounters::default();
+        // components: [fee, trend, ofi, ofi_trend, skew, cvd]
+        c.record([true, true, true, false, true, true], false, true, false);
+        c.record([true, false, false, false, false, false], true, false, true);
+        assert_eq!(c.evals, 2);
+        assert_eq!(c.fee, 2);
+        assert_eq!(c.trend, 1);
+        assert_eq!(c.ofi, 1);
+        assert_eq!(c.depth, 1);
+        assert_eq!(c.full_long, 1);
+        assert_eq!(c.full_short, 1);
     }
 }
