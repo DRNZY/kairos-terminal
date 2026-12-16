@@ -6068,7 +6068,6 @@ HACK_EXPLOIT	ethereum protocol hacked
 HACK_EXPLOIT	ethereum smart contract exploited
 HACK_EXPLOIT	ethereum treasury wallet compromised
 HACK_EXPLOIT	exchange wallet drained
-HACK_EXPLOIT	exploit
 HACK_EXPLOIT	exploit drains aave bridge
 HACK_EXPLOIT	exploit drains amm pool
 HACK_EXPLOIT	exploit drains aptos bridge

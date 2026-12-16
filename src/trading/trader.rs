@@ -921,6 +921,25 @@ impl PaperTrader {
             }
             GovernorAction::Continue => {}
         }
+        if self.next_gate_log_ms == 0 {
+            self.next_gate_log_ms = now + 300_000;
+        } else if now >= self.next_gate_log_ms {
+            self.next_gate_log_ms = now + 300_000;
+            let mut syms: Vec<&String> = self.gate_counters.keys().collect();
+            syms.sort();
+            for sym in syms {
+                let c = &self.gate_counters[sym];
+                if c.evals > 0 || c.ext_blocked > 0 {
+                    info!(
+                        "📊 GATE STATS {} evals={} fee={} trend={} ofi={} ofi_trend={} skew={} cvd={} depth={} long={} short={} ext_blocked={}",
+                        sym, c.evals, c.fee, c.trend, c.ofi, c.ofi_trend, c.skew, c.cvd, c.depth,
+                        c.full_long, c.full_short, c.ext_blocked
+                    );
+                }
+            }
+            self.gate_counters.clear();
+        }
+
         if self.entry_blocked_externally(symbol) {
             self.gate_counters.entry(symbol.to_string()).or_default().ext_blocked += 1;
             return None;
@@ -998,25 +1017,6 @@ impl PaperTrader {
                 is_bearish,
             );
         }
-        if self.next_gate_log_ms == 0 {
-            self.next_gate_log_ms = now + 300_000;
-        } else if now >= self.next_gate_log_ms {
-            self.next_gate_log_ms = now + 300_000;
-            let mut syms: Vec<&String> = self.gate_counters.keys().collect();
-            syms.sort();
-            for sym in syms {
-                let c = &self.gate_counters[sym];
-                if c.evals > 0 || c.ext_blocked > 0 {
-                    info!(
-                        "📊 GATE STATS {} evals={} fee={} trend={} ofi={} ofi_trend={} skew={} cvd={} depth={} long={} short={} ext_blocked={}",
-                        sym, c.evals, c.fee, c.trend, c.ofi, c.ofi_trend, c.skew, c.cvd, c.depth,
-                        c.full_long, c.full_short, c.ext_blocked
-                    );
-                }
-            }
-            self.gate_counters.clear();
-        }
-
         let (long_pass, short_pass) = {
             let tracker = self.signal_trackers.entry(symbol.to_string()).or_default();
             let (ls, ll, lp) = persist_update(tracker.long_since, tracker.long_last, is_bullish, now);

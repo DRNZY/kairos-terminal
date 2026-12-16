@@ -527,7 +527,7 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/news-corpus/keywords.txt");
         let text = std::fs::read_to_string(path).expect("corpus file must exist in repo");
         for banned in [
-            "HACK_EXPLOIT\thack", "HACK_EXPLOIT\thacked", "HACK_EXPLOIT\tbreach", "FRAUD_RUG\tscam",
+            "HACK_EXPLOIT\thack", "HACK_EXPLOIT\thacked", "HACK_EXPLOIT\tbreach", "HACK_EXPLOIT\texploit", "FRAUD_RUG\tscam",
             "REGULATION\tenforcement action", "REGULATION\tsec charges", "REGULATION\tsec lawsuit",
             "REGULATION\tsec sues", "REGULATION\tcftc charges", "REGULATION\tcftc bans",
             "REGULATION\tdoj charges", "REGULATION\tftc charges",
