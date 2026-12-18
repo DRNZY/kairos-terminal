@@ -301,13 +301,13 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       --lg-accent: #ffffff; --lg-on: #22c55e; --lg-surface: transparent;
       --lg-track: rgb(255 255 255 / 0.07); --lg-track-off: rgb(255 255 255 / 0.14);
       --lg-text: #f4f4f5; --lg-text-muted: #a1a1aa; --lg-on-glass: #f4f4f5;
-      --lg-tint: rgb(8 9 11 / 0.42); --lg-tint-strong: rgb(8 9 11 / 0.55);
+      --lg-tint: rgb(8 9 11 / 0.68); --lg-tint-strong: rgb(8 9 11 / 0.75);
       --lg-indicator: rgb(255 255 255 / 0.18); --lg-focus: #f4f4f5;
       --lg-shadow-1: 0 1px 3px rgb(0 0 0 / 0.45); --lg-shadow-2: 0 8px 28px rgb(0 0 0 / 0.5);
     }
     lg-segmented .segment-btn.segment-active { background: transparent !important; box-shadow: none; color: #ffffff !important; }
     .glass-surface { corner-shape: superellipse; }
-    .bg-photo { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: -1; filter: brightness(var(--bg-bright, 0.42)); }
+    .bg-photo { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: -1; filter: brightness(var(--bg-bright, 0.26)); }
     #bg-slider { width: 120px; }
 
     ::-webkit-scrollbar { width: 3px; height: 3px; }
@@ -355,7 +355,7 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
          keeps trading paper positions on the Pi either way. -->
     <div class="flex items-center gap-2" data-lg-backdrop>
       <span class="text-[11px] text-zinc-400">Backdrop</span>
-      <lg-slider id="bg-slider" min="8" max="95" value="42" label="Backdrop brightness" title="Backdrop brightness"></lg-slider>
+      <lg-slider id="bg-slider" min="8" max="95" value="26" label="Backdrop brightness" title="Backdrop brightness"></lg-slider>
       <lg-switch id="lg-live" checked>Live</lg-switch>
     </div>
 

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>OmniHUD — Ecosystem vitals & Kairos trading desk</title>
   <style>
     :root {
@@ -12,8 +12,8 @@
       --surface-2: rgba(255, 255, 255, 0.04);
       --surface-hover: rgba(255, 255, 255, 0.07);
       --text: #f4f4f5;
-      --text-muted: #71717a;
-      --text-dim: #52525b;
+      --text-muted: #9a9aa2;
+      --text-dim: #7a7a82;
       --green-dark: #14532d;
       --green-mid: #166534;
       --green-text: #4ade80;
@@ -587,7 +587,7 @@
     --lg-text: #f4f4f5;
     --lg-text-muted: #a1a1aa;
     --lg-on-glass: #f4f4f5;
-    --lg-tint: rgb(8 9 11 / 0.42);
+    --lg-tint: rgb(8 9 11 / 0.68);
     --lg-tint-strong: rgb(255 255 255 / 0.16);
     --lg-indicator: rgb(255 255 255 / 0.18);
     --lg-shadow-1: 0 1px 3px rgb(0 0 0 / 0.45);
@@ -627,12 +627,44 @@
   /* Controls inside a glass panel refract the panel itself (library docs) */
   lg-panel lg-segmented, lg-panel lg-switch, lg-panel lg-button, lg-panel lg-slider { --lg-surface: transparent; }
   /* Wallpaper backdrop the glass refracts; brightness is slider-controlled */
-  .bg-photo { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: -1; filter: brightness(var(--bg-bright, 0.42)); }
+  .bg-photo { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: -1; filter: brightness(var(--bg-bright, 0.26)); }
   #bg-slider { width: 120px; }
   .slider-label { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+  /* Fit every display (unslop layout pass): fluid shell, no fixed cap that
+     strands an ultrawide, clean stacking with no overlap/clipping. */
+  body { padding: clamp(12px, 2vw, 28px); }
+  .app-shell { max-width: none; }
+  @media (max-width: 1240px) {
+    .devices-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 900px) {
+    .devices-grid { grid-template-columns: 1fr; }
+    .desk-grid { grid-template-columns: 1fr; }
+    .header .content { gap: 12px; }
+    #nav-views { order: 3; flex-basis: 100%; justify-content: center; }
+    .header-right { flex-wrap: wrap; gap: 12px; }
+  }
+  @media (max-width: 640px) {
+    .glass { border-radius: 16px; }
+    .device-card, .positions-card, .ladder-card, .executions-card { padding: 16px; }
+    lg-segmented .segment-btn { min-width: 52px; padding: 0 10px; font-size: 13px; }
+    lg-segmented .lg-refract .lg-seg__option { min-width: 52px; padding: 0 10px; font-size: 13px; flex: 1; }
+    #bg-slider { width: 96px; }
+    .stat-value { font-size: 15px; }
+    .exec-table { font-size: 11px; }
+    .subnav-row { flex-direction: column; align-items: stretch; gap: 8px; }
+    #nav-devices, #nav-views { width: 100%; }
+  }
+  @media (max-width: 420px) {
+    lg-segmented { width: 100%; }
+    lg-segmented .segment-btn, lg-segmented .lg-refract .lg-seg__option { flex: 1; min-width: 0; }
+    .header-right { gap: 8px; }
+    .brand-sub { display: none; }
+  }
   /* stats rail: lg-panel wraps children in .lg-panel__body — move the grid there */
   #kairos-stats { display: block; }
-  #kairos-stats > .lg-panel__body { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 16px; }
+  #kairos-stats > .lg-panel__body { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; }
+  @media (max-width: 1800px) { #kairos-stats > .lg-panel__body { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); } }
   @media (max-width: 900px) { #kairos-stats > .lg-panel__body { grid-template-columns: repeat(3, 1fr); } }
   @media (max-width: 550px) { #kairos-stats > .lg-panel__body { grid-template-columns: repeat(2, 1fr); } }
   </style>
@@ -665,7 +697,7 @@
 
       <div class="header-right">
         <span class="slider-label">Backdrop</span>
-        <lg-slider id="bg-slider" min="8" max="95" value="42" label="Backdrop brightness" title="Backdrop brightness"></lg-slider>
+        <lg-slider id="bg-slider" min="8" max="95" value="26" label="Backdrop brightness" title="Backdrop brightness"></lg-slider>
         <lg-switch id="lg-live" checked>Live</lg-switch>
         <lg-button id="btn-reset-session" tone="tinted" onclick="resetSession()" title="Reset session to $100.00 validation baseline">Reset $100</lg-button>
         <div class="badge badge-green" id="app-badge">
