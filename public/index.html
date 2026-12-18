@@ -577,16 +577,71 @@
       flex-wrap: wrap;
       gap: 8px;
     }
+  /* === Liquid Glass (liquidglass.dev) dark theme + G2 superellipse shaping === */
+  :root {
+    --lg-accent: #f4f4f5;
+    --lg-on: #22c55e;
+    --lg-surface: #2c2c30;
+    --lg-track: rgb(255 255 255 / 0.07);
+    --lg-track-off: rgb(255 255 255 / 0.14);
+    --lg-text: #f4f4f5;
+    --lg-text-muted: #a1a1aa;
+    --lg-on-glass: #f4f4f5;
+    --lg-tint: rgb(255 255 255 / 0.035);
+    --lg-tint-strong: rgb(255 255 255 / 0.16);
+    --lg-indicator: rgb(255 255 255 / 0.18);
+    --lg-shadow-1: 0 1px 3px rgb(0 0 0 / 0.45);
+    --lg-shadow-2: 0 8px 28px rgb(0 0 0 / 0.5);
+    --lg-focus: #f4f4f5;
+    --lg-radius-sm: 10px;
+    --lg-radius: 14px;
+    --lg-radius-lg: 20px;
+    --lg-radius-xl: 28px;
+  }
+  body { background: linear-gradient(#0b0b0c, #060607); }
+  /* Every raised surface is a liquid-glass lens shaped to its own box */
+  .glass {
+    background: rgb(255 255 255 / 0.025);
+    border-radius: 20px;
+    corner-shape: superellipse;
+  }
+  .glass.header { border-radius: 20px; }
+  /* Segmented: library lens owns the indicator; legacy .active only carries text state */
+  lg-segmented.segmented-control { background: transparent; border: 0; padding: 4px; corner-shape: superellipse; }
+  lg-segmented .segment-btn { border-radius: var(--lg-radius-sm); corner-shape: superellipse; padding: 0 12px; height: 32px; min-width: 64px; font-size: 14px; line-height: 32px; }
+  lg-segmented .segment-btn.active { background: transparent; color: var(--text); font-weight: 500; }
+  .sliding-pill { display: none; }
+  /* Reset: destructive action stays quiet, small, red-tinted glass */
+  #btn-reset-session { --lg-on-glass: #ff8589; --lg-accent: #e5484d; }
+  #btn-reset-session .lg-button__el { min-height: 32px; padding: 0 12px; font-size: 12px; font-weight: 500; border-radius: 999px; }
+  /* Status badges become frosted glass pills */
+  .badge {
+    border: 1px solid var(--card-border);
+    background: rgb(255 255 255 / 0.045);
+    backdrop-filter: blur(12px) saturate(1.4);
+    -webkit-backdrop-filter: blur(12px) saturate(1.4);
+    padding: 4px 10px;
+    border-radius: 999px;
+    corner-shape: superellipse;
+  }
+  /* Controls inside a glass panel refract the panel itself (library docs) */
+  lg-panel lg-segmented, lg-panel lg-switch, lg-panel lg-button { --lg-surface: transparent; }
+  /* stats rail: lg-panel wraps children in .lg-panel__body — move the grid there */
+  #kairos-stats { display: block; }
+  #kairos-stats > .lg-panel__body { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 16px; }
+  @media (max-width: 900px) { #kairos-stats > .lg-panel__body { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 550px) { #kairos-stats > .lg-panel__body { grid-template-columns: repeat(2, 1fr); } }
   </style>
+
   <!-- Liquid Glass components (liquidglass.dev). Dashboard degrades to plain
        DOM if this CDN script is unreachable on the LAN. -->
-  <script type="module" src="https://liquidglass.dev/lib/components.js"></script>
+  <script type="module" src="/lib/components.js"></script>
 </head>
 <body>
   <div class="app-shell">
 
     <!-- Top Navigation Glass Bar -->
-    <header class="glass header liquidGL" id="app-header">
+    <lg-panel class="glass header liquidGL" id="app-header">
      <div class="content">
       <div class="brand">
         <div class="brand-icon">Ω</div>
@@ -597,15 +652,15 @@
       </div>
 
       <!-- Center Apple Sliding Pill Selector -->
-      <div class="segmented-control" id="nav-views">
-        <div class="sliding-pill" id="pill-nav"></div>
-        <button class="segment-btn active" onclick="switchView('dashboard', this)">Dashboard</button>
-        <button class="segment-btn" onclick="switchView('devices', this)">Devices</button>
-        <button class="segment-btn" onclick="switchView('kairos', this)">Kairos</button>
-      </div>
+      <lg-segmented class="segmented-control" id="nav-views" value="dashboard">
+        <button value="dashboard" class="segment-btn active" onclick="switchView('dashboard', this)">Dashboard</button>
+        <button value="devices" class="segment-btn" onclick="switchView('devices', this)">Devices</button>
+        <button value="kairos" class="segment-btn" onclick="switchView('kairos', this)">Kairos</button>
+      </lg-segmented>
 
       <div class="header-right">
-        <button id="btn-reset-session" onclick="resetSession()" class="segment-btn" style="border: 1px solid var(--card-border); color: var(--red-text); font-size: 12px; padding: 8px 12px; border-radius: 8px; cursor: pointer;" title="Reset session to $100.00 validation baseline">Reset $100</button>
+        <lg-switch id="lg-live" checked>Live</lg-switch>
+        <lg-button id="btn-reset-session" tone="tinted" onclick="resetSession()" title="Reset session to $100.00 validation baseline">Reset $100</lg-button>
         <div class="badge badge-green" id="app-badge">
           <span class="pulse-dot"></span>
           <span id="feed-status">Synchronized</span>
@@ -613,17 +668,16 @@
         <div class="mono" style="font-size: 12px; color: var(--text-muted);" id="live-clock">--:--:--</div>
       </div>
      </div>
-    </header>
+    </lg-panel>
 
     <!-- Sub Navigation Row: Device Filter Pills -->
     <div class="subnav-row" id="device-filter-row">
-      <div class="segmented-control" id="nav-devices">
-        <div class="sliding-pill" id="pill-devices"></div>
-        <button class="segment-btn active" onclick="filterDevice('all', this)">All Devices</button>
-        <button class="segment-btn" onclick="filterDevice('workstation', this)">Workstation</button>
-        <button class="segment-btn" onclick="filterDevice('surface', this)">Surface</button>
-        <button class="segment-btn" onclick="filterDevice('pizero', this)">Pi Zero 2 W</button>
-      </div>
+      <lg-segmented class="segmented-control" id="nav-devices" value="all">
+        <button value="all" class="segment-btn active" onclick="filterDevice('all', this)">All Devices</button>
+        <button value="workstation" class="segment-btn" onclick="filterDevice('workstation', this)">Workstation</button>
+        <button value="surface" class="segment-btn" onclick="filterDevice('surface', this)">Surface</button>
+        <button value="pizero" class="segment-btn" onclick="filterDevice('pizero', this)">Pi Zero 2 W</button>
+      </lg-segmented>
       <div class="mono" style="font-size: 11px; color: var(--text-muted);" id="ecosystem-summary">
         LAN 192.168.0.0/24 • <span id="active-device-count">2/3 Online</span>
       </div>
@@ -633,7 +687,7 @@
     <section class="devices-grid" id="devices-section">
 
       <!-- Card 1: Workstation -->
-      <div class="glass device-card" id="card-workstation">
+      <lg-panel class="glass device-card" id="card-workstation">
         <div class="device-header">
           <div>
             <div class="device-name">CachyOS Studio Workstation</div>
@@ -671,10 +725,10 @@
             </div>
           </div>
         </div>
-      </div>
+      </lg-panel>
 
       <!-- Card 2: Surface Laptop Go 2 -->
-      <div class="glass device-card" id="card-surface">
+      <lg-panel class="glass device-card" id="card-surface">
         <div class="device-header">
           <div>
             <div class="device-name">Surface Laptop Go 2</div>
@@ -710,10 +764,10 @@
           <span>Battery: <span class="mono" style="color: var(--text);" id="sf-battery">68% Charging</span></span>
           <span class="mono">linux-surface</span>
         </div>
-      </div>
+      </lg-panel>
 
       <!-- Card 3: Raspberry Pi Zero 2 W -->
-      <div class="glass device-card" id="card-pizero">
+      <lg-panel class="glass device-card" id="card-pizero">
         <div class="device-header">
           <div>
             <div class="device-name">Raspberry Pi Zero 2 W</div>
@@ -749,13 +803,13 @@
           <span>Appliance daemons: <span class="mono" style="color: var(--text);">market-intel-engine</span></span>
           <span class="mono" id="pi-loadavg">0.31 0.47 0.52</span>
         </div>
-      </div>
+      </lg-panel>
 
     </section>
 
     <!-- 2. KAIROS TRADING DESK -->
     <div class="section-header">Kairos trading desk</div>
-    <section class="glass stats-rail" id="kairos-stats">
+    <lg-panel class="glass stats-rail" id="kairos-stats">
       <div class="stat-item">
         <span class="stat-title">Total equity</span>
         <span class="stat-value mono" id="stat-equity">$100.00</span>
@@ -816,13 +870,13 @@
         <span class="stat-value mono" style="font-size: 12px;" id="stat-risk">No Cooldowns</span>
         <span class="stat-sub mono" id="stat-correlation">Correlation OK</span>
       </div>
-    </section>
+    </lg-panel>
 
     <!-- 3. KAIROS TRADING TERMINAL DESK -->
     <section class="desk-grid" id="kairos-desk">
 
       <!-- Active Positions -->
-      <div class="glass positions-card">
+      <lg-panel class="glass positions-card">
         <div class="card-title-row">
           <div class="card-title">
             <span>Active positions</span>
@@ -834,23 +888,20 @@
         <div id="positions-list" style="display: flex; flex-direction: column; gap: 8px;">
           <div class="pos-sub mono" style="text-align: center; padding: 12px;">Awaiting live positions...</div>
         </div>
-      </div>
+      </lg-panel>
 
       <!-- L2 Order Depth Ladder -->
-      <div class="glass ladder-card">
+      <lg-panel class="glass ladder-card">
         <div class="card-title-row">
           <div class="card-title">L2 Order Flow Depth</div>
 
           <!-- Sliding Symbol Selector -->
-          <div class="segmented-control" id="nav-symbols">
-            <div class="sliding-pill" id="pill-symbols"></div>
-            <button class="segment-btn" onclick="selectSymbol('BTCUSDT', this)">BTC</button>
-            <button class="segment-btn" onclick="selectSymbol('ETHUSDT', this)">ETH</button>
-            <button class="segment-btn" onclick="selectSymbol('SOLUSDT', this)">SOL</button>
-            <button class="segment-btn active" onclick="selectSymbol('DOGEUSDT', this)">DOGE</button>
-          </div>
-          <!-- Liquid Glass live-pause switch: pauses local rendering only. -->
-          <lg-switch id="lg-live" checked>Live</lg-switch>
+          <lg-segmented class="segmented-control" id="nav-symbols" value="DOGEUSDT">
+            <button value="BTCUSDT" class="segment-btn" onclick="selectSymbol('BTCUSDT', this)">BTC</button>
+            <button value="ETHUSDT" class="segment-btn" onclick="selectSymbol('ETHUSDT', this)">ETH</button>
+            <button value="SOLUSDT" class="segment-btn" onclick="selectSymbol('SOLUSDT', this)">SOL</button>
+            <button value="DOGEUSDT" class="segment-btn active" onclick="selectSymbol('DOGEUSDT', this)">DOGE</button>
+          </lg-segmented>
         </div>
 
         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 6px 10px; background: rgba(255, 255, 255, 0.02); border-radius: 10px; font-size: 11px;">
@@ -893,12 +944,12 @@
         <div id="ladder-bids" style="display: flex; flex-direction: column; gap: 2px;">
           <!-- dynamic rows -->
         </div>
-      </div>
+      </lg-panel>
 
     </section>
 
     <!-- 4. RECENT EXECUTIONS -->
-    <section class="glass executions-card">
+    <lg-panel class="glass executions-card">
       <div class="card-title-row">
         <div class="card-title">
           <span>Recent Executions</span>
@@ -918,10 +969,10 @@
           </tbody>
         </table>
       </div>
-    </section>
+    </lg-panel>
 
     <!-- 5. NEWS BREAKER LOG -->
-    <section class="glass executions-card" id="news-card">
+    <lg-panel class="glass executions-card" id="news-card">
       <div class="card-title-row">
         <div class="card-title">
           <span>News breaker log</span>
@@ -939,16 +990,16 @@
           </tbody>
         </table>
       </div>
-    </section>
+    </lg-panel>
 
     <!-- 6. ENGINE LOG (journald tail) -->
-    <section class="glass executions-card" id="englog-card">
+    <lg-panel class="glass executions-card" id="englog-card">
       <div class="card-title-row">
         <div class="card-title"><span>Engine log</span></div>
         <div class="mono" style="font-size: 10px; color: var(--text-dim);">journald · market-intel-engine · auto-refresh 60s</div>
       </div>
       <pre id="engine-log" class="mono" style="font-size: 10px; line-height: 1.5; color: var(--text-muted); max-height: 280px; overflow: auto; white-space: pre; padding: 8px 4px;">loading…</pre>
-    </section>
+    </lg-panel>
 
     <!-- Bottom Footer -->
     <footer class="glass footer">
@@ -9962,12 +10013,14 @@ fn fs() -> @location(0) vec4<f32> {
     }
 
     function movePill(btn, pillId) {
-      const pill = document.getElementById(pillId);
-      if (!pill || !btn) return;
-
+      if (!btn) return;
       const container = btn.parentElement;
       container.querySelectorAll('.segment-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
+      // Sliding pill replaced by the <lg-segmented> glass lens (liquidglass);
+      // position the legacy pill only if one is present.
+      const pill = document.getElementById(pillId);
+      if (!pill) return;
 
       pill.style.width = btn.offsetWidth + 'px';
       pill.style.transform = `translate3d(${btn.offsetLeft}px, 0, 0)`;
@@ -10393,36 +10446,10 @@ fn fs() -> @location(0) vec4<f32> {
     });
   </script>
 
-  <script>
-    // liquidGL: the header is the single lens. Dark tint keeps figures
-    // legible over the desk; the library re-captures behind the pane
-    // every 250ms, so live values scrolling under it stay accurate.
-    window.addEventListener('load', () => {
-      if (!window.liquidGL) return;
-      try {
-        liquidGL({
-          target: '#app-header',
-          engine: 'auto',
-          snapshot: 'body',
-          resolution: 1.25,
-          refraction: 0.006,
-          aberration: 0.15,
-          bevelDepth: 0.045,
-          bevelWidth: 0.14,
-          frost: 1.5,
-          tint: 'rgba(8, 9, 11, 0.38)',
-          shadow: false,
-          specular: true,
-          reveal: 'none',
-          tilt: false,
-          draggable: false,
-          interaction: 'none'
-        });
-      } catch (e) {
-        console.warn('liquidGL init failed; header stays flat:', e);
-      }
-    });
-  </script>
+  <!-- Legacy home-grown liquidGL header lens removed: the header is now a
+       real <lg-panel> from liquidglass.dev (self-hosted /lib/), shaped to
+       itself like every other surface. The old engine also fought the
+       components (pointer-events:none on the header, cloned mirrors). -->
   <script>
     // News breaker log + engine log panels (poll /api/news-log, /api/engine-log)
     function esc(s) {
@@ -10459,7 +10486,7 @@ fn fs() -> @location(0) vec4<f32> {
         const data = await res.json();
         const el = document.getElementById('engine-log');
         if (el && data.lines) {
-          el.textContent = data.lines.join('\n');
+          el.textContent = data.lines.map(l => l.replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu, '').replace(/\s+/g, ' ')).join('\n');
           el.scrollTop = el.scrollHeight;
         }
       } catch (e) {}

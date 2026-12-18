@@ -2,12 +2,12 @@ use std::sync::Arc;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Path, State,
     },
-    response::Html,
+    http::header,
+    response::{Html, IntoResponse},
     routing::{get, post},
-    Json,
-    Router,
+    Json, Router,
 };
 use tokio::sync::{mpsc::UnboundedSender, watch::Receiver};
 use tracing::info;
@@ -32,6 +32,7 @@ pub async fn start_server(
         .route("/api/reset", post(reset_handler))
         .route("/api/news-log", get(news_log_handler))
         .route("/api/engine-log", get(engine_log_handler))
+        .route("/lib/:file", get(lib_file_handler))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port))
@@ -170,6 +171,23 @@ mod tests {
     }
 }
 
+/// Self-hosted liquidglass library (public/lib/): the dashboard must work on
+/// the LAN without reaching liquidglass.dev. Allowlist only — no traversal.
+async fn lib_file_handler(Path(file): Path<String>) -> impl IntoResponse {
+    const ALLOWED: [&str; 2] = ["components.js", "liquid-glass.js"];
+    if !ALLOWED.contains(&file.as_str()) {
+        return (axum::http::StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    match tokio::fs::read_to_string(format!("public/lib/{file}")).await {
+        Ok(js) => (
+            [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+            js,
+        )
+            .into_response(),
+        Err(_) => (axum::http::StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
 async fn dashboard_html() -> Html<String> {
     match tokio::fs::read_to_string("public/index.html").await {
         Ok(html) => Html(html),
@@ -189,7 +207,7 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Liquid Glass components (liquidglass.dev): real-glass controls for the desk UI.
        The dashboard degrades to plain DOM if this CDN script is unreachable on the LAN. -->
-  <script type="module" src="https://liquidglass.dev/lib/components.js"></script>
+  <script type="module" src="/lib/components.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 
@@ -260,6 +278,18 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       background: linear-gradient(270deg, rgba(239, 68, 68, 0.18) 0%, rgba(239, 68, 68, 0.02) 100%);
     }
 
+    /* Liquid Glass dark theme (liquidglass.dev, self-hosted at /lib/) */
+    :root {
+      --lg-accent: #ffffff; --lg-on: #22c55e; --lg-surface: transparent;
+      --lg-track: rgb(255 255 255 / 0.07); --lg-track-off: rgb(255 255 255 / 0.14);
+      --lg-text: #f4f4f5; --lg-text-muted: #a1a1aa; --lg-on-glass: #f4f4f5;
+      --lg-tint: rgb(255 255 255 / 0.05); --lg-tint-strong: rgb(255 255 255 / 0.16);
+      --lg-indicator: rgb(255 255 255 / 0.18); --lg-focus: #f4f4f5;
+      --lg-shadow-1: 0 1px 3px rgb(0 0 0 / 0.45); --lg-shadow-2: 0 8px 28px rgb(0 0 0 / 0.5);
+    }
+    lg-segmented .segment-btn.segment-active { background: transparent !important; box-shadow: none; color: #ffffff !important; }
+    .glass-surface { corner-shape: superellipse; }
+
     ::-webkit-scrollbar { width: 3px; height: 3px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 9999px; }
@@ -292,13 +322,13 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       </div>
     </div>
 
-    <!-- Apple Segmented Control: Asset Switcher -->
-    <div class="flex items-center bg-zinc-900/90 p-1 rounded-xl border border-zinc-800/80 shadow-inner">
-      <button onclick="selectSymbol('BTCUSDT')" id="tab-BTCUSDT" class="segment-btn segment-active px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">BTC</button>
-      <button onclick="selectSymbol('ETHUSDT')" id="tab-ETHUSDT" class="segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">ETH</button>
-      <button onclick="selectSymbol('SOLUSDT')" id="tab-SOLUSDT" class="segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">SOL</button>
-      <button onclick="selectSymbol('DOGEUSDT')" id="tab-DOGEUSDT" class="segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">DOGE</button>
-    </div>
+    <!-- Liquid Glass segmented control: asset switcher (liquidglass.dev) -->
+    <lg-segmented value="BTCUSDT" label="Asset" class="flex items-center bg-zinc-900/90 p-1 rounded-xl border border-zinc-800/80 shadow-inner">
+      <button value="BTCUSDT" onclick="selectSymbol('BTCUSDT')" id="tab-BTCUSDT" class="segment-btn segment-active px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">BTC</button>
+      <button value="ETHUSDT" onclick="selectSymbol('ETHUSDT')" id="tab-ETHUSDT" class="segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">ETH</button>
+      <button value="SOLUSDT" onclick="selectSymbol('SOLUSDT')" id="tab-SOLUSDT" class="segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">SOL</button>
+      <button value="DOGEUSDT" onclick="selectSymbol('DOGEUSDT')" id="tab-DOGEUSDT" class="segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">DOGE</button>
+    </lg-segmented>
 
     <!-- Liquid Glass live-pause switch: pauses local rendering only; the engine
          keeps trading paper positions on the Pi either way. -->
@@ -613,11 +643,8 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
         const btn = document.getElementById('tab-' + s);
         const card = document.getElementById('card-' + s);
         if (btn) {
-          if (s === sym) {
-            btn.className = 'segment-btn segment-active px-3.5 py-1 text-xs rounded-lg font-medium';
-          } else {
-            btn.className = 'segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white';
-          }
+          // classList, not className: <lg-segmented> adds its own option class.
+          btn.classList.toggle('segment-active', s === sym);
         }
         if (card) {
           if (s === sym) {
