@@ -33,6 +33,7 @@ pub async fn start_server(
         .route("/api/news-log", get(news_log_handler))
         .route("/api/engine-log", get(engine_log_handler))
         .route("/lib/:file", get(lib_file_handler))
+        .route("/backdrop.jpg", get(backdrop_handler))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port))
@@ -188,6 +189,23 @@ async fn lib_file_handler(Path(file): Path<String>) -> impl IntoResponse {
     }
 }
 
+/// Desktop-wallpaper backdrop (public/backdrop.jpg, resized): the glass
+/// panels refract and frost this image, so the dashboard needs something
+/// behind the glass. Brightness is client-controlled (header slider).
+async fn backdrop_handler() -> impl IntoResponse {
+    match tokio::fs::read("public/backdrop.jpg").await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (axum::http::StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
 async fn dashboard_html() -> Html<String> {
     match tokio::fs::read_to_string("public/index.html").await {
         Ok(html) => Html(html),
@@ -283,12 +301,14 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       --lg-accent: #ffffff; --lg-on: #22c55e; --lg-surface: transparent;
       --lg-track: rgb(255 255 255 / 0.07); --lg-track-off: rgb(255 255 255 / 0.14);
       --lg-text: #f4f4f5; --lg-text-muted: #a1a1aa; --lg-on-glass: #f4f4f5;
-      --lg-tint: rgb(255 255 255 / 0.05); --lg-tint-strong: rgb(255 255 255 / 0.16);
+      --lg-tint: rgb(8 9 11 / 0.42); --lg-tint-strong: rgb(8 9 11 / 0.55);
       --lg-indicator: rgb(255 255 255 / 0.18); --lg-focus: #f4f4f5;
       --lg-shadow-1: 0 1px 3px rgb(0 0 0 / 0.45); --lg-shadow-2: 0 8px 28px rgb(0 0 0 / 0.5);
     }
     lg-segmented .segment-btn.segment-active { background: transparent !important; box-shadow: none; color: #ffffff !important; }
     .glass-surface { corner-shape: superellipse; }
+    .bg-photo { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: -1; filter: brightness(var(--bg-bright, 0.42)); }
+    #bg-slider { width: 120px; }
 
     ::-webkit-scrollbar { width: 3px; height: 3px; }
     ::-webkit-scrollbar-track { background: transparent; }
@@ -296,6 +316,7 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
   </style>
 </head>
 <body class="min-h-screen flex flex-col p-3 md:p-5 space-y-3.5 bg-black text-zinc-100">
+  <img class="bg-photo" src="/backdrop.jpg" alt="" aria-hidden="true">
 
   <!-- Apple Institutional Header -->
   <header class="glass-surface rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
@@ -332,7 +353,9 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
 
     <!-- Liquid Glass live-pause switch: pauses local rendering only; the engine
          keeps trading paper positions on the Pi either way. -->
-    <div class="flex items-center" data-lg-backdrop>
+    <div class="flex items-center gap-2" data-lg-backdrop>
+      <span class="text-[11px] text-zinc-400">Backdrop</span>
+      <lg-slider id="bg-slider" min="8" max="95" value="42" label="Backdrop brightness" title="Backdrop brightness"></lg-slider>
       <lg-switch id="lg-live" checked>Live</lg-switch>
     </div>
 
@@ -709,6 +732,28 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
           elConnStatus.textContent = 'Synchronized with Binance Spot L2';
           if (latestData) render(latestData);
         }
+      });
+    }
+
+    // Backdrop brightness slider: dims the wallpaper the glass refracts.
+    const bgSlider = document.getElementById('bg-slider');
+    function applyBgBright(v) {
+      document.documentElement.style.setProperty('--bg-bright', (Number(v) / 100).toFixed(2));
+    }
+    if (bgSlider) {
+      const savedBg = localStorage.getItem('kairos-bg-bright');
+      if (savedBg) {
+        applyBgBright(savedBg);
+        const syncBg = () => {
+          const inp = bgSlider.querySelector('input');
+          if (inp) { inp.value = savedBg; }
+        };
+        syncBg();
+        window.addEventListener('load', syncBg);
+      }
+      bgSlider.addEventListener('input', (event) => {
+        applyBgBright(event.target.value);
+        localStorage.setItem('kairos-bg-bright', event.target.value);
       });
     }
 

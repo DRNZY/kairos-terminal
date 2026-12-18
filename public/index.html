@@ -587,7 +587,7 @@
     --lg-text: #f4f4f5;
     --lg-text-muted: #a1a1aa;
     --lg-on-glass: #f4f4f5;
-    --lg-tint: rgb(255 255 255 / 0.035);
+    --lg-tint: rgb(8 9 11 / 0.42);
     --lg-tint-strong: rgb(255 255 255 / 0.16);
     --lg-indicator: rgb(255 255 255 / 0.18);
     --lg-shadow-1: 0 1px 3px rgb(0 0 0 / 0.45);
@@ -625,7 +625,11 @@
     corner-shape: superellipse;
   }
   /* Controls inside a glass panel refract the panel itself (library docs) */
-  lg-panel lg-segmented, lg-panel lg-switch, lg-panel lg-button { --lg-surface: transparent; }
+  lg-panel lg-segmented, lg-panel lg-switch, lg-panel lg-button, lg-panel lg-slider { --lg-surface: transparent; }
+  /* Wallpaper backdrop the glass refracts; brightness is slider-controlled */
+  .bg-photo { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: -1; filter: brightness(var(--bg-bright, 0.42)); }
+  #bg-slider { width: 120px; }
+  .slider-label { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
   /* stats rail: lg-panel wraps children in .lg-panel__body — move the grid there */
   #kairos-stats { display: block; }
   #kairos-stats > .lg-panel__body { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 16px; }
@@ -638,7 +642,8 @@
   <script type="module" src="/lib/components.js"></script>
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" data-lg-backdrop=".bg-photo">
+    <img class="bg-photo" src="/backdrop.jpg" alt="" aria-hidden="true">
 
     <!-- Top Navigation Glass Bar -->
     <lg-panel class="glass header liquidGL" id="app-header">
@@ -659,6 +664,8 @@
       </lg-segmented>
 
       <div class="header-right">
+        <span class="slider-label">Backdrop</span>
+        <lg-slider id="bg-slider" min="8" max="95" value="42" label="Backdrop brightness" title="Backdrop brightness"></lg-slider>
         <lg-switch id="lg-live" checked>Live</lg-switch>
         <lg-button id="btn-reset-session" tone="tinted" onclick="resetSession()" title="Reset session to $100.00 validation baseline">Reset $100</lg-button>
         <div class="badge badge-green" id="app-badge">
@@ -10374,6 +10381,28 @@ fn fs() -> @location(0) vec4<f32> {
         renderLadder();
       }
     });
+
+    // Backdrop brightness slider: dims the wallpaper the glass refracts.
+    const bgSlider = document.getElementById('bg-slider');
+    function applyBgBright(v) {
+      document.documentElement.style.setProperty('--bg-bright', (Number(v) / 100).toFixed(2));
+    }
+    if (bgSlider) {
+      const savedBg = localStorage.getItem('kairos-bg-bright');
+      if (savedBg) {
+        applyBgBright(savedBg);
+        const syncBg = () => {
+          const inp = bgSlider.querySelector('input');
+          if (inp) { inp.value = savedBg; }
+        };
+        syncBg();
+        window.addEventListener('load', syncBg);
+      }
+      bgSlider.addEventListener('input', (event) => {
+        applyBgBright(event.target.value);
+        localStorage.setItem('kairos-bg-bright', event.target.value);
+      });
+    }
 
     function connectWs() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
