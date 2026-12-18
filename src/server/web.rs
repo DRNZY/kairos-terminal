@@ -187,6 +187,9 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>KAIROS // L2 Institutional Order Flow</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Liquid Glass components (liquidglass.dev): real-glass controls for the desk UI.
+       The dashboard degrades to plain DOM if this CDN script is unreachable on the LAN. -->
+  <script type="module" src="https://liquidglass.dev/lib/components.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 
@@ -295,6 +298,12 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       <button onclick="selectSymbol('ETHUSDT')" id="tab-ETHUSDT" class="segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">ETH</button>
       <button onclick="selectSymbol('SOLUSDT')" id="tab-SOLUSDT" class="segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">SOL</button>
       <button onclick="selectSymbol('DOGEUSDT')" id="tab-DOGEUSDT" class="segment-btn px-3.5 py-1 text-xs rounded-lg font-medium text-zinc-400 hover:text-white">DOGE</button>
+    </div>
+
+    <!-- Liquid Glass live-pause switch: pauses local rendering only; the engine
+         keeps trading paper positions on the Pi either way. -->
+    <div class="flex items-center" data-lg-backdrop>
+      <lg-switch id="lg-live" checked>Live</lg-switch>
     </div>
 
     <!-- Live Primary Metrics Ticker -->
@@ -560,6 +569,7 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
   <script>
     let activeSymbol = 'BTCUSDT';
     let latestData = null;
+    let livePaused = false;
 
     const elConnStatus = document.getElementById('connection-status');
     const elStatusDot = document.getElementById('status-dot');
@@ -642,7 +652,9 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       ws.onmessage = (event) => {
         try {
           latestData = JSON.parse(event.data);
-          render(latestData);
+          if (!livePaused) {
+            render(latestData);
+          }
         } catch (e) {
           console.error('Error parsing telemetry payload:', e);
         }
@@ -655,6 +667,22 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       };
 
       ws.onerror = () => ws.close();
+    }
+
+    // Liquid Glass switch (liquidglass.dev): the native checkbox inside
+    // <lg-switch> bubbles a real `change` event; e.target.checked is the
+    // source of truth whether or not the custom element has upgraded.
+    const lgLive = document.getElementById('lg-live');
+    if (lgLive) {
+      lgLive.addEventListener('change', (event) => {
+        livePaused = !event.target.checked;
+        if (livePaused) {
+          elConnStatus.textContent = 'View paused locally (engine still running)';
+        } else {
+          elConnStatus.textContent = 'Synchronized with Binance Spot L2';
+          if (latestData) render(latestData);
+        }
+      });
     }
 
     function formatPrice(sym, val) {

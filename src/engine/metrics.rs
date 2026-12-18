@@ -27,6 +27,11 @@ pub struct OrderBookMetrics {
     pub vwap_1h: Option<f64>,       // Rolling 1h volume-weighted average price
     pub ema_20_15m: Option<f64>,    // Time-based EMA (15m timeframe)
     pub ema_50_15m: Option<f64>,    // Time-based EMA (15m timeframe)
+    /// Macro trend anchor: time-based EMA with ~3h tau. Entries must align
+    /// with it (longs only above, shorts only below) so 1h-VWAP bounces
+    /// against the prevailing trend stop churning entries.
+    #[serde(default)]
+    pub ema_macro: Option<f64>,
     pub timestamp: u64,
 }
 
@@ -46,6 +51,7 @@ pub struct MetricsCalculator {
     last_trade_id: u64,
     ema_20_15m: Option<f64>,
     ema_50_15m: Option<f64>,
+    ema_macro: Option<f64>,
     last_ema_ts: u64,
 }
 
@@ -66,6 +72,7 @@ impl Default for MetricsCalculator {
             last_trade_id: 0,
             ema_20_15m: None,
             ema_50_15m: None,
+            ema_macro: None,
             last_ema_ts: 0,
         }
     }
@@ -221,6 +228,7 @@ impl MetricsCalculator {
             vwap_1h,
             ema_20_15m: self.ema_20_15m,
             ema_50_15m: self.ema_50_15m,
+            ema_macro: self.ema_macro,
             timestamp,
         }
     }
@@ -241,17 +249,21 @@ impl MetricsCalculator {
         if self.last_ema_ts == 0 {
             self.ema_20_15m = Some(mid);
             self.ema_50_15m = Some(mid);
+            self.ema_macro = Some(mid);
             self.last_ema_ts = timestamp;
         } else {
             let dt = timestamp.saturating_sub(self.last_ema_ts) as f64;
             if dt > 0.0 {
                 let prev20 = self.ema_20_15m.unwrap_or(mid);
                 let prev50 = self.ema_50_15m.unwrap_or(mid);
-                // tau_fast ~ 7.5m, tau_slow ~ 18.75m
+                let prev_macro = self.ema_macro.unwrap_or(mid);
+                // tau_fast ~ 7.5m, tau_slow ~ 18.75m, macro tau ~ 3h
                 let alpha20 = 1.0 - (-dt / 450_000.0).exp();
                 let alpha50 = 1.0 - (-dt / 1_125_000.0).exp();
+                let alpha_macro = 1.0 - (-dt / 10_800_000.0).exp();
                 self.ema_20_15m = Some(prev20 + alpha20 * (mid - prev20));
                 self.ema_50_15m = Some(prev50 + alpha50 * (mid - prev50));
+                self.ema_macro = Some(prev_macro + alpha_macro * (mid - prev_macro));
                 self.last_ema_ts = timestamp;
             }
         }

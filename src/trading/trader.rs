@@ -29,7 +29,7 @@ pub const REENTRY_COOLDOWN_SECS: u64 = 180;
 pub const PAIR_COOLDOWN_MS: u64 = 20 * 60 * 1000; // 20m after 2 consecutive stop-outs
 pub const VALIDATION_TARGET_TRADES: usize = 200;
 pub const MAX_CONCURRENT_POSITIONS: usize = 2;
-pub const MAX_HOLD_MS: u64 = 90 * 60 * 1000; // 90m time-stop
+pub const MAX_HOLD_MS: u64 = 240 * 60 * 1000; // 240m time-stop (90m strangled trend runners; 1m replay)
 pub const DRAWDOWN_HALT_PCT: f64 = 0.03; // halt entries 3% below peak equity
 pub const DRAWDOWN_HALT_MS: u64 = 24 * 60 * 60 * 1000;
 pub const ADMITTED_SYMBOLS: [&str; 2] = ["BTCUSDT", "ETHUSDT"];
@@ -44,9 +44,9 @@ pub fn symbol_admitted(symbol: &str) -> bool {
 /// Fee gate: expected move (ATR fraction) must cover 3x round-trip fees plus
 /// spread, and clear a 0.15% minimum range. Replaces the old atr >= 1.2% gate
 /// that starved entries for days at a time.
-pub const FEE_GATE_MULT: f64 = 4.0;
+pub const FEE_GATE_MULT: f64 = 6.0;
 pub const FEE_GATE_ATR_MIN: f64 = 0.0020;
-pub const SIGNAL_PERSIST_MS: u64 = 30_000;
+pub const SIGNAL_PERSIST_MS: u64 = 90_000;
 pub const NO_PROGRESS_MS: u64 = 45 * 60 * 1000;
 
 pub fn fee_gate_ok(atr_frac: f64, spread_bps: f64) -> bool {
@@ -328,6 +328,11 @@ pub struct PaperTrader {
     strike_peak: f64,
     external_halt: bool,
     blocked_symbols: HashSet<String>,
+    /// Last INFO log time per (symbol, side) for the correlation guard.
+    /// The guard fires on every tick while a correlated position is open
+    /// (~20/s/symbol); unthrottled it produced 36,649 journal lines in 3 days
+    /// (95% of the journal) and buried every real event in the log panels.
+    corr_guard_last_log: HashMap<(String, Side), u64>,
 }
 
 impl Default for PaperTrader {
@@ -372,6 +377,7 @@ impl Default for PaperTrader {
             halted_until: 0,
             pair_stopouts: HashMap::new(),
             pair_cooldown_until: HashMap::new(),
+            corr_guard_last_log: HashMap::new(),
         }
     }
 }
@@ -448,6 +454,7 @@ impl PaperTrader {
                         halted_until: saved.halted_until,
                         pair_stopouts: saved.pair_stopouts,
                         pair_cooldown_until: saved.pair_cooldown_until,
+                        corr_guard_last_log: HashMap::new(),
                     };
                 }
             }
@@ -963,16 +970,24 @@ impl PaperTrader {
         }
 
         let volatility_ok = fee_gate_ok(metrics.atr_15m.unwrap_or(0.0), spread_bps);
-        let long_trend = if let Some(vwap) = metrics.vwap_1h {
+        // Macro alignment (3h EMA anchor): 1h-VWAP bounces against the
+        // prevailing trend were the largest loss source in the Nov-Dec 2026
+        // 1m replay (longs -$6.12 vs shorts -$7.30 on the unfiltered book,
+        // and every comparator bled on counter-trend longs). Longs require
+        // price above the macro EMA, shorts below it; absent the anchor
+        // (cold start) the local trend alone decides.
+        let macro_long_ok = metrics.ema_macro.map_or(true, |m| mid > m);
+        let macro_short_ok = metrics.ema_macro.map_or(true, |m| mid < m);
+        let long_trend = (if let Some(vwap) = metrics.vwap_1h {
             mid > vwap * 1.0005
         } else {
             metrics.ema_20_15m.unwrap_or(mid) > metrics.ema_50_15m.unwrap_or(mid)
-        };
-        let short_trend = if let Some(vwap) = metrics.vwap_1h {
+        }) && macro_long_ok;
+        let short_trend = (if let Some(vwap) = metrics.vwap_1h {
             mid < vwap * 0.9995
         } else {
             metrics.ema_20_15m.unwrap_or(mid) < metrics.ema_50_15m.unwrap_or(mid)
-        };
+        }) && macro_short_ok;
 
         let thresh = self.dynamic_ofi_threshold.max(0.40);
         let micro_skew = metrics.micro_price.map(|m| m - mid).unwrap_or(0.0);
@@ -1053,12 +1068,27 @@ impl PaperTrader {
 
         if self.correlated_same_side_exposure(symbol, side) > 0.0 {
             let other = if symbol == "BTCUSDT" { "ETHUSDT" } else { "BTCUSDT" };
-            info!(
-                "🛡️ CORRELATION GUARD: Skipping {} {} - correlated {} position already open",
-                if side == Side::Bid { "LONG" } else { "SHORT" },
-                symbol,
-                other
-            );
+            // Throttled: this fires every tick while the correlated position
+            // is open. INFO at most once per 60s per (symbol, side); the rest
+            // is debug-level so journald and the 80-line log panel stay useful.
+            let key = (symbol.to_string(), side);
+            let last = self.corr_guard_last_log.get(&key).copied().unwrap_or(0);
+            if now.saturating_sub(last) >= 60_000 {
+                self.corr_guard_last_log.insert(key, now);
+                info!(
+                    "🛡️ CORRELATION GUARD: Skipping {} {} - correlated {} position already open",
+                    if side == Side::Bid { "LONG" } else { "SHORT" },
+                    symbol,
+                    other
+                );
+            } else {
+                tracing::debug!(
+                    "CORRELATION GUARD (suppressed): {} {} vs open {}",
+                    if side == Side::Bid { "LONG" } else { "SHORT" },
+                    symbol,
+                    other
+                );
+            }
             return None;
         }
 
@@ -1744,11 +1774,13 @@ mod bleed_fix_tests {
 
     #[test]
     fn fee_gate_rejects_thin_edge() {
-        // Gate v2: ATR >= 0.20% AND expected >= 4x (7bps fees + spread).
+        // Gate v2: ATR >= 0.20% AND expected >= 6x (7bps fees + spread).
+        // 6x (was 4x): the 1m replay showed the 4x gate admitting churn whose
+        // fees ate the edge; 6x was consistently >= 4x across macro variants.
         assert!(!fee_gate_ok(0.0010, 1.0)); // below ATR floor
-        assert!(!fee_gate_ok(0.0020, 1.0)); // 20bps < 4*8=32bps hurdle
-        assert!(!fee_gate_ok(0.0030, 1.0)); // 30bps < 32bps hurdle
-        assert!(fee_gate_ok(0.0040, 1.0)); // 40bps >= 32bps hurdle
+        assert!(!fee_gate_ok(0.0020, 1.0)); // 20bps < 6*8=48bps hurdle
+        assert!(!fee_gate_ok(0.0040, 1.0)); // 40bps < 48bps hurdle
+        assert!(fee_gate_ok(0.0050, 1.0)); // 50bps >= 48bps hurdle
         assert!(!fee_gate_ok(0.0, 1.0)); // missing ATR -> reject
     }
 
@@ -1918,8 +1950,8 @@ mod gate_fix_tests {
         let (since3, last3, pass3) = persist_update(since2, last2, true, 20_000);
         assert_eq!(since3, Some(1_000));
         assert!(!pass3);
-        // true at 31s: 30s persistence reached despite the earlier gap
-        let (_, _, pass4) = persist_update(since3, last3, true, 31_000);
+        // true again after the 90s persistence window: passed despite the gap
+        let (_, _, pass4) = persist_update(since3, last3, true, 91_000);
         assert!(pass4);
         // false for >5s: clock resets
         let (since5, _, _) = persist_update(Some(1_000), 1_000, false, 7_000);

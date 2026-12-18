@@ -7,8 +7,8 @@
 //! fail-closed directive (entries halted) and exits — a missing keyword
 //! file must never silently disarm the breaker.
 
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 use tracing::{error, info, warn};
@@ -20,13 +20,20 @@ use super::react::{Action, NewsBreaker};
 /// republication feeds: the breaker reacts in minutes (halt/block), so
 /// millisecond latency races against HFT are explicitly not attempted.
 pub const DEFAULT_FEEDS: [&str; 4] = [
-    "https://www.coindesk.com/arc/outboundfeeds/rss/",
+    // CoinDesk's RSS sits behind a Vercel bot checkpoint: script GETs get
+    // HTTP 429 `x-vercel-mitigated: deny` from every IP (verified Pi +
+    // workstation, Dec 2026) while HEAD returns a cached 200, so the old
+    // feed failed forever. Cointelegraph's RSS serves script clients 200.
+    "https://cointelegraph.com/rss",
     "https://decrypt.co/feed",
     "https://www.federalreserve.gov/feeds/press_all.xml",
     "https://www.sec.gov/news/pressreleases.rss",
 ];
 
-const POLL_INTERVAL_SECS: u64 = 120;
+const POLL_INTERVAL_SECS: u64 = 180;
+/// Longest enforced per-feed backoff (30m) even if Retry-After asks longer;
+/// the breaker re-probes after this rather than going dark for hours.
+const MAX_BACKOFF_SECS: u64 = 1800;
 pub const NEWS_LOG_PATH: &str = "data/news_log.jsonl";
 
 fn action_label(action: &Action) -> String {
@@ -173,6 +180,78 @@ fn backoff_cycles(streak: u32) -> u32 {
     }
 }
 
+/// Backoff seconds for a failure streak, honoring Retry-After when the
+/// server sends one (the old loop ignored it and re-hammered 429s every
+/// ~10m forever). Jitter (streak-derived, <=29s) keeps feeds out of sync.
+fn backoff_secs(streak: u32, retry_after_secs: Option<u64>) -> u64 {
+    let base = (POLL_INTERVAL_SECS * u64::from(backoff_cycles(streak))).min(MAX_BACKOFF_SECS);
+    let jitter = u64::from(streak.wrapping_mul(7) % 30);
+    base.max(retry_after_secs.unwrap_or(0)).min(MAX_BACKOFF_SECS) + jitter
+}
+
+/// Success streak decay: one lucky 200 between 429s must NOT reset the
+/// backoff (that reset loop is why CoinDesk was retried at full rate for
+/// days). Two consecutive successes clear the streak.
+fn streak_after_success(streak: u32, consec_ok: u32) -> (u32, u32) {
+    if consec_ok + 1 >= 2 {
+        (0, 0)
+    } else {
+        (streak, consec_ok + 1)
+    }
+}
+
+fn parse_retry_after(value: &str, now_secs: i64) -> Option<u64> {
+    let v = value.trim();
+    if let Ok(secs) = v.parse::<u64>() {
+        return Some(secs);
+    }
+    // HTTP-date form.
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(v) {
+        let d = dt.timestamp() - now_secs;
+        if d > 0 {
+            return Some(d as u64);
+        }
+    }
+    None
+}
+
+/// A 200 whose body is an HTML bot-checkpoint page (Vercel/Cloudflare)
+/// is a failure, not an empty feed: treating it as success reset the
+/// backoff streak and marked the cycle healthy while blind.
+fn is_html_checkpoint(body: &str) -> bool {
+    let head = body.trim_start().to_ascii_lowercase();
+    head.starts_with("<!doctype") || head.starts_with("<html")
+}
+
+fn looks_like_feed(body: &str) -> bool {
+    body.contains("<item") || body.contains("<entry") || body.contains("<rss") || body.contains("<feed")
+}
+
+/// Per-feed runtime state: backoff circuit breaker + conditional-GET
+/// validators. A feed that 404s three cycles running is disabled outright
+/// (the old loop retried the dead Fed URL forever at full rate).
+#[derive(Debug, Default)]
+struct FeedState {
+    streak: u32,
+    consec_ok: u32,
+    not_found_streak: u32,
+    disabled: bool,
+    skip_until: Option<Instant>,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+enum FetchOk {
+    Items(Vec<FeedItem>, Option<String>, Option<String>),
+    NotModified(Option<String>, Option<String>),
+}
+
+struct FetchFail {
+    msg: String,
+    retry_after_secs: Option<u64>,
+    status: Option<u16>,
+}
+
 #[derive(Debug, Clone)]
 struct FeedItem {
     title: String,
@@ -280,7 +359,7 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
     );
 
     let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(8))
         .user_agent("KairosNewsBreaker/1.0 (paper-trading circuit breaker; contact: local@localhost)")
         .build()
     {
@@ -294,30 +373,61 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
 
     let mut breaker = NewsBreaker::new();
     let mut seen: HashSet<String> = HashSet::new();
+    let mut seen_order: VecDeque<String> = VecDeque::new();
     let mut blocked_mirror: HashMap<String, i64> = HashMap::new();
-
-    // Per-feed (failure streak, cycles left to skip) for exponential backoff
-    // on 429s and other fetch failures.
-    let mut feed_state: HashMap<&str, (u32, u32)> = HashMap::new();
+    let mut feed_state: HashMap<&'static str, FeedState> = HashMap::new();
 
     loop {
         let now = now_secs();
         let mut cycle_ok = false;
         let mut stale_skipped: usize = 0;
+
+        // Fetch all due feeds concurrently (was sequential: one slow/dead
+        // feed at the 10s timeout delayed every other feed each cycle).
+        let mut tasks = tokio::task::JoinSet::new();
         for feed in DEFAULT_FEEDS {
-            let state = feed_state.entry(feed).or_insert((0, 0));
-            if state.1 > 0 {
-                state.1 -= 1;
+            let state = feed_state.entry(feed).or_default();
+            if state.disabled {
                 continue;
             }
-            match fetch_items(&client, feed).await {
-                Ok(items) => {
+            if state.skip_until.map_or(false, |until| Instant::now() < until) {
+                continue;
+            }
+            let client = client.clone();
+            let etag = state.etag.clone();
+            let last_modified = state.last_modified.clone();
+            tasks.spawn(async move {
+                let r = fetch_feed(&client, feed, etag.as_deref(), last_modified.as_deref()).await;
+                (feed, r)
+            });
+        }
+        let mut results: Vec<(&'static str, Result<FetchOk, FetchFail>)> = Vec::new();
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok(pair) = joined {
+                results.push(pair);
+            }
+        }
+        for (feed, result) in results {
+            let state = feed_state.entry(feed).or_default();
+            match result {
+                Ok(FetchOk::Items(items, etag, last_modified)) => {
                     cycle_ok = true;
-                    state.0 = 0;
+                    let (s, c) = streak_after_success(state.streak, state.consec_ok);
+                    state.streak = s;
+                    state.consec_ok = c;
+                    state.skip_until = None;
+                    state.not_found_streak = 0;
+                    if etag.is_some() {
+                        state.etag = etag;
+                    }
+                    if last_modified.is_some() {
+                        state.last_modified = last_modified;
+                    }
                     for item in items {
                         if !seen.insert(item.title.clone()) {
                             continue;
                         }
+                        seen_order.push_back(item.title.clone());
                         if !is_fresh(item.published_secs, now) {
                             stale_skipped += 1;
                             continue;
@@ -325,21 +435,56 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
                         process_headline(&item.title, &db, &mut breaker, &mut blocked_mirror, now);
                     }
                 }
+                Ok(FetchOk::NotModified(etag, last_modified)) => {
+                    cycle_ok = true;
+                    let (s, c) = streak_after_success(state.streak, state.consec_ok);
+                    state.streak = s;
+                    state.consec_ok = c;
+                    state.skip_until = None;
+                    state.not_found_streak = 0;
+                    if etag.is_some() {
+                        state.etag = etag;
+                    }
+                    if last_modified.is_some() {
+                        state.last_modified = last_modified;
+                    }
+                }
                 Err(e) => {
-                    state.0 += 1;
-                    state.1 = backoff_cycles(state.0);
+                    state.consec_ok = 0;
+                    state.streak += 1;
+                    if e.status == Some(404) {
+                        state.not_found_streak += 1;
+                    } else {
+                        state.not_found_streak = 0;
+                    }
+                    let secs = backoff_secs(state.streak, e.retry_after_secs);
+                    state.skip_until = Some(Instant::now() + Duration::from_secs(secs));
                     warn!(
-                        "NEWS feed {} fetch failed: {} (backing off {} cycles)",
-                        feed, e, state.1
+                        "NEWS feed {} fetch failed: {} (backing off {}s, streak {})",
+                        feed, e.msg, secs, state.streak
                     );
+                    if state.not_found_streak >= 3 {
+                        state.disabled = true;
+                        error!(
+                            "NEWS feed {} returned 404 three cycles running; feed disabled (remove/fix URL in DEFAULT_FEEDS)",
+                            feed
+                        );
+                    }
                 }
             }
         }
         if stale_skipped > 0 {
             info!("NEWS cycle: skipped {} stale headlines (>{}h old)", stale_skipped, MAX_ITEM_AGE_SECS / 3600);
         }
-        if seen.len() > 10_000 {
-            seen.clear();
+        // Evict oldest titles instead of clearing the whole seen set (a full
+        // clear re-scanned every backlog headline and re-fired stale halts).
+        while seen.len() > 10_000 {
+            match seen_order.pop_front() {
+                Some(old) => {
+                    seen.remove(&old);
+                }
+                None => break,
+            }
         }
 
         breaker.purge_expired(now);
@@ -358,17 +503,70 @@ pub async fn run_ingest(corpus_path: String, tx: watch::Sender<NewsDirective>) {
     }
 }
 
-async fn fetch_items(client: &reqwest::Client, url: &str) -> Result<Vec<FeedItem>, String> {
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("http {}", resp.status()));
+async fn fetch_feed(
+    client: &reqwest::Client,
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<FetchOk, FetchFail> {
+    let mut req = client.get(url);
+    if let Some(e) = etag {
+        req = req.header("If-None-Match", e);
     }
-    let body = resp.text().await.map_err(|e| e.to_string())?;
-    Ok(extract_items(&body))
+    if let Some(lm) = last_modified {
+        req = req.header("If-Modified-Since", lm);
+    }
+    let resp = req.send().await.map_err(|e| FetchFail {
+        msg: e.to_string(),
+        retry_after_secs: None,
+        status: None,
+    })?;
+    let status = resp.status();
+    let fresh_etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let fresh_lm = resp
+        .headers()
+        .get("last-modified")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    if status.as_u16() == 304 {
+        return Ok(FetchOk::NotModified(fresh_etag, fresh_lm));
+    }
+    if !status.is_success() {
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| parse_retry_after(v, now_secs()));
+        return Err(FetchFail {
+            msg: format!("http {}", status),
+            retry_after_secs: retry_after,
+            status: Some(status.as_u16()),
+        });
+    }
+    let body = resp.text().await.map_err(|e| FetchFail {
+        msg: e.to_string(),
+        retry_after_secs: None,
+        status: None,
+    })?;
+    if is_html_checkpoint(&body) {
+        return Err(FetchFail {
+            msg: "http 200 but HTML bot-checkpoint body (not a feed)".to_string(),
+            retry_after_secs: None,
+            status: Some(429),
+        });
+    }
+    if !looks_like_feed(&body) {
+        return Err(FetchFail {
+            msg: "http 200 but body has no RSS/Atom items (not a feed)".to_string(),
+            retry_after_secs: None,
+            status: Some(502),
+        });
+    }
+    Ok(FetchOk::Items(extract_items(&body), fresh_etag, fresh_lm))
 }
 
 fn process_headline(
@@ -562,6 +760,40 @@ mod tests {
         assert_eq!(action_label(&Action::LogOnly), "log only");
         assert_eq!(action_label(&Action::HaltNewEntries { mins: 240 }), "halt entries 240m");
         assert_eq!(action_label(&Action::BlockSymbol { mins: 1440 }), "block symbol 1440m");
+    }
+
+    #[test]
+    fn retry_after_parses_seconds_and_http_date() {
+        assert_eq!(parse_retry_after("120", 1_700_000_000), Some(120));
+        assert_eq!(parse_retry_after("Tue, 14 Nov 2023 22:15:20 GMT", 1_700_000_000), Some(120));
+        assert_eq!(parse_retry_after("garbage", 1_700_000_000), None);
+    }
+
+    #[test]
+    fn html_checkpoint_is_not_a_feed() {
+        assert!(is_html_checkpoint("<!DOCTYPE html><html>checkpoint</html>"));
+        assert!(is_html_checkpoint("  <html lang=en>nope"));
+        assert!(!is_html_checkpoint("<?xml version=\"1.0\"?><rss><channel/></rss>"));
+        assert!(looks_like_feed("<rss><channel><item><title>x</title></item></channel></rss>"));
+        assert!(!looks_like_feed("<html><body>denied</body></html>"));
+    }
+
+    #[test]
+    fn single_success_does_not_reset_backoff_streak() {
+        // One lucky 200 between 429s: streak survives (this reset loop caused
+        // the CoinDesk hammering). Two consecutive successes clear it.
+        let (s, c) = streak_after_success(3, 0);
+        assert_eq!((s, c), (3, 1));
+        let (s, c) = streak_after_success(s, c);
+        assert_eq!((s, c), (0, 0));
+    }
+
+    #[test]
+    fn backoff_honors_retry_after_and_caps() {
+        assert_eq!(backoff_secs(1, Some(600)), 607); // honored, +7s jitter
+        assert!(backoff_secs(1, Some(3600)) >= MAX_BACKOFF_SECS); // capped at 30m
+        assert!(backoff_secs(1, Some(999_999)) <= MAX_BACKOFF_SECS + 29);
+        assert_eq!(backoff_cycles(1), 2);
     }
 
     #[test]

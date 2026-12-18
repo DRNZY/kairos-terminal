@@ -578,6 +578,9 @@
       gap: 8px;
     }
   </style>
+  <!-- Liquid Glass components (liquidglass.dev). Dashboard degrades to plain
+       DOM if this CDN script is unreachable on the LAN. -->
+  <script type="module" src="https://liquidglass.dev/lib/components.js"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -846,6 +849,8 @@
             <button class="segment-btn" onclick="selectSymbol('SOLUSDT', this)">SOL</button>
             <button class="segment-btn active" onclick="selectSymbol('DOGEUSDT', this)">DOGE</button>
           </div>
+          <!-- Liquid Glass live-pause switch: pauses local rendering only. -->
+          <lg-switch id="lg-live" checked>Live</lg-switch>
         </div>
 
         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 6px 10px; background: rgba(255, 255, 255, 0.02); border-radius: 10px; font-size: 11px;">
@@ -10304,6 +10309,19 @@ fn fs() -> @location(0) vec4<f32> {
       }
     }
 
+    let livePaused = false;
+    // Liquid Glass switch (liquidglass.dev): native checkbox inside
+    // <lg-switch> bubbles a real `change`; target.checked is source of truth.
+    document.getElementById('lg-live')?.addEventListener('change', (event) => {
+      livePaused = !event.target.checked;
+      const fs = document.getElementById('feed-status');
+      if (fs) fs.textContent = livePaused ? 'Paused (engine still running)' : 'Synchronized';
+      if (!livePaused && latestData) {
+        if (latestData.portfolio) renderPortfolio(latestData.portfolio);
+        renderLadder();
+      }
+    });
+
     function connectWs() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${proto}//${location.host}/ws`;
@@ -10325,6 +10343,7 @@ fn fs() -> @location(0) vec4<f32> {
         try {
           const data = JSON.parse(event.data);
           latestData = data;
+          if (livePaused) return;
 
           if (data.portfolio) {
             renderPortfolio(data.portfolio);

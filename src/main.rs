@@ -100,6 +100,7 @@ async fn main() {
         vwap_1h: None,
         ema_20_15m: None,
         ema_50_15m: None,
+        ema_macro: None,
         timestamp: 0,
     };
 
@@ -376,6 +377,7 @@ async fn main() {
                             vwap_1h: None,
                             ema_20_15m: None,
                             ema_50_15m: None,
+                            ema_macro: None,
                             timestamp: now,
                         },
                         Vec::new(),
