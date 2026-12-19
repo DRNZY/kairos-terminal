@@ -301,7 +301,7 @@ const DASHBOARD_HTML: &str = r#"<!DOCTYPE html>
       --lg-accent: #ffffff; --lg-on: #22c55e; --lg-surface: transparent;
       --lg-track: rgb(255 255 255 / 0.07); --lg-track-off: rgb(255 255 255 / 0.14);
       --lg-text: #f4f4f5; --lg-text-muted: #a1a1aa; --lg-on-glass: #f4f4f5;
-      --lg-tint: rgb(8 9 11 / 0.68); --lg-tint-strong: rgb(8 9 11 / 0.75);
+      --lg-tint: rgb(15 15 18 / 0.85); --lg-tint-strong: rgb(15 15 18 / 0.92);
       --lg-indicator: rgb(255 255 255 / 0.18); --lg-focus: #f4f4f5;
       --lg-shadow-1: 0 1px 3px rgb(0 0 0 / 0.45); --lg-shadow-2: 0 8px 28px rgb(0 0 0 / 0.5);
     }

@@ -12,8 +12,8 @@
       --surface-2: rgba(255, 255, 255, 0.04);
       --surface-hover: rgba(255, 255, 255, 0.07);
       --text: #f4f4f5;
-      --text-muted: #9a9aa2;
-      --text-dim: #7a7a82;
+      --text-muted: #71717a;
+      --text-dim: #5c5c63;
       --green-dark: #14532d;
       --green-mid: #166534;
       --green-text: #4ade80;
@@ -587,7 +587,7 @@
     --lg-text: #f4f4f5;
     --lg-text-muted: #a1a1aa;
     --lg-on-glass: #f4f4f5;
-    --lg-tint: rgb(8 9 11 / 0.68);
+    --lg-tint: rgb(15 15 18 / 0.85);
     --lg-tint-strong: rgb(255 255 255 / 0.16);
     --lg-indicator: rgb(255 255 255 / 0.18);
     --lg-shadow-1: 0 1px 3px rgb(0 0 0 / 0.45);
@@ -601,10 +601,29 @@
   body { background: linear-gradient(#0b0b0c, #060607); }
   /* Every raised surface is a liquid-glass lens shaped to its own box */
   .glass {
-    background: rgb(255 255 255 / 0.025);
+    background: rgb(15 15 18 / 0.85);
+    backdrop-filter: blur(16px) saturate(1.4);
+    -webkit-backdrop-filter: blur(16px) saturate(1.4);
     border-radius: 20px;
     corner-shape: superellipse;
   }
+  /* Refracted backdrop copy sits over the tint; dim it so the solid card
+     material carries text and the city only bends light at the edges. */
+  .glass .lg-surface__glass { opacity: 0.32; }
+  /* Sticky header: solid blurred bar so scrolled content disappears behind
+     it cleanly instead of bleeding through the glass. */
+  .header {
+    background: rgb(10 10 12 / 0.88);
+    backdrop-filter: blur(20px) saturate(1.5);
+    -webkit-backdrop-filter: blur(20px) saturate(1.5);
+    border-bottom: 1px solid var(--card-border);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
+  }
+  /* Primary figures carry the weight; labels stay dim (hierarchy). */
+  .stat-value { font-weight: 600; color: #ffffff; }
+  /* Table tracking across wide rows: zebra + hover. */
+  .exec-table tr:nth-child(even) td { background: rgb(255 255 255 / 0.028); }
+  .exec-table tr:hover td { background: rgb(255 255 255 / 0.055); }
   .glass.header { border-radius: 20px; }
   /* Segmented: library lens owns the indicator; legacy .active only carries text state */
   lg-segmented.segmented-control { background: transparent; border: 0; padding: 4px; corner-shape: superellipse; }
@@ -633,7 +652,7 @@
   /* Fit every display (unslop layout pass): fluid shell, no fixed cap that
      strands an ultrawide, clean stacking with no overlap/clipping. */
   body { padding: clamp(12px, 2vw, 28px); }
-  .app-shell { max-width: none; }
+  .app-shell { max-width: 1920px; }
   @media (max-width: 1240px) {
     .devices-grid { grid-template-columns: repeat(2, 1fr); }
   }
